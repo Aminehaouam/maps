@@ -58,7 +58,14 @@ OVERPASS_ENDPOINTS = [
 ]
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 
-CACHE_DIR = Path(os.environ.get("PFLEGE_CACHE", Path(__file__).with_name(".cache")))
+def _default_cache_dir() -> Path:
+    if getattr(sys, "frozen", False):   # packaged .exe: keep the cache in the user profile
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")
+        return Path(base) / "PflegeFinder" / "cache"
+    return Path(__file__).with_name(".cache")
+
+
+CACHE_DIR = Path(os.environ.get("PFLEGE_CACHE", _default_cache_dir()))
 API_CACHE_TTL = 7 * 24 * 3600      # Overpass / Nominatim answers
 HTTP_CACHE_TTL = 14 * 24 * 3600    # employer web pages
 
@@ -77,8 +84,25 @@ CSV_FIELDS = [
 # small helpers
 # --------------------------------------------------------------------------
 
+# The desktop app sets these to show messages and progress in its window.
+LOG_HOOK = None        # callable(str)
+PROGRESS_HOOK = None   # callable(phase: str, done: int, total: int)
+
+
 def log(msg: str) -> None:
-    print(msg, file=sys.stderr, flush=True)
+    if LOG_HOOK:
+        LOG_HOOK(msg)
+    else:
+        print(msg, file=sys.stderr, flush=True)
+
+
+def progress(phase: str, done: int, total: int) -> None:
+    if PROGRESS_HOOK:
+        PROGRESS_HOOK(phase, done, total)
+
+
+class Stopped(Exception):
+    """Raised when the user presses Stop in the app."""
 
 
 def slugify(s: str) -> str:
@@ -614,7 +638,11 @@ class Fetcher:
                 return {"url": url, "final_url": url, "status": 0, "ctype": "",
                         "text": "", "error": type(e).__name__}
 
+    stop: threading.Event | None = None   # set by run_search: Stopp in the app
+
     def get(self, url: str) -> dict:
+        if self.stop is not None and self.stop.is_set():
+            raise Stopped()
         if not self.refresh:
             hit = self.cache.get("http", url, HTTP_CACHE_TTL)
             if hit is not None:
@@ -1227,19 +1255,43 @@ def main(argv=None) -> int:
 
     city = args.city or ask("Stadt")
     radius = args.radius if args.radius is not None else float(ask("Radius in km", "10").replace(",", "."))
-    radius = max(0.5, min(radius, 100.0))
-    broad = not args.narrow
+    out = Path(args.out or f"pflege_{slugify(city)}_{max(0.5, min(radius, 100.0)):g}km.csv")
+    try:
+        run_search(city, radius, out, broad=not args.narrow, find_websites=not args.no_find_websites,
+                   crawl=not args.no_crawl, workers=args.workers, delimiter=args.delimiter,
+                   include_assisted_living=args.include_assisted_living, refresh=args.refresh,
+                   max_sites=args.max_sites)
+    except LookupError as ex:
+        log(str(ex))
+        return 1
+    return 0
 
+
+def run_search(city: str, radius: float, out: Path, *, broad: bool = True, find_websites: bool = True,
+               crawl: bool = True, workers: int = 6, delimiter: str = ",",
+               include_assisted_living: bool = True, refresh: bool = False, max_sites: int = 0,
+               stop: threading.Event | None = None) -> list[dict]:
+    """The whole pipeline. Returns the rows written to `out`."""
+    stop = stop or threading.Event()
+
+    def check_stop():
+        if stop.is_set():
+            raise Stopped()
+
+    radius = max(0.5, min(float(radius), 100.0))
     cache = DiskCache(CACHE_DIR)
-    osm = OSMClient(cache, refresh=args.refresh)
+    osm = OSMClient(cache, refresh=refresh)
+    progress("Ort suchen", 0, 1)
     geo = osm.geocode(city)
     if not geo:
-        log(f"Stadt '{city}' nicht gefunden.")
-        return 1
+        raise LookupError(f"Stadt '{city}' nicht gefunden.")
     log(f"Ort: {geo['display_name']} ({geo['lat']:.4f}, {geo['lon']:.4f}), Radius {radius:g} km")
 
     elements: dict[str, dict] = {}
-    for label, q in build_queries(geo["lat"], geo["lon"], int(radius * 1000), broad):
+    queries = build_queries(geo["lat"], geo["lon"], int(radius * 1000), broad)
+    for i, (label, q) in enumerate(queries):
+        check_stop()
+        progress("OpenStreetMap abfragen", i, len(queries))
         try:
             data = osm.overpass(q)
         except RuntimeError as ex:
@@ -1250,41 +1302,55 @@ def main(argv=None) -> int:
         for el in data.get("elements", []):
             elements[f"{el['type']}/{el['id']}"] = el
     emps = elements_to_employers(list(elements.values()), broad)
-    if not args.include_assisted_living:
+    if not include_assisted_living:
         emps = [e for e in emps if e.type != "Betreutes Wohnen"]
     log(f"OSM ({'broad' if broad else 'narrow'} search): {len(elements)} objects, {len(emps)} relevant")
     emps = dedupe(emps)
     log(f"after removing duplicates: {len(emps)} employers")
 
-    if not args.no_crawl:
-        fetcher = Fetcher(cache, refresh=args.refresh)
+    def run_pool(fn, items, phase):
+        done = 0
+        progress(phase, 0, len(items))
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futs = {pool.submit(fn, it): it for it in items}
+            try:
+                for fut in as_completed(futs):
+                    it = futs[fut]
+                    try:
+                        fut.result()
+                    except Exception as ex:  # one broken site must not stop the run
+                        it.notes.append(f"error: {type(ex).__name__}")
+                    done += 1
+                    progress(phase, done, len(items))
+                    yield it
+                    check_stop()
+            except Stopped:
+                for f in futs:
+                    f.cancel()
+                raise
+
+    if crawl:
+        fetcher = Fetcher(cache, refresh=refresh)
+        fetcher.stop = stop
         missing = [e for e in emps if not e.website]
-        if missing and not args.no_find_websites:
+        if missing and find_websites:
             log(f"looking for websites of {len(missing)} employers without one in OSM ...")
-            finder = WebsiteFinder(cache, fetcher, refresh=args.refresh)
-            with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-                for fut in as_completed([pool.submit(finder.find, e) for e in missing]):
-                    fut.result()
+            finder = WebsiteFinder(cache, fetcher, refresh=refresh)
+            for _ in run_pool(finder.find, missing, "Websites suchen"):
+                pass
             log(f"  found {sum(1 for e in missing if e.website)} websites")
         elif missing:
             for e in missing:
                 e.notes.append("no website in OSM")
         todo = [e for e in emps if e.website]
-        if args.max_sites:
-            todo = todo[:args.max_sites]
-        log(f"visiting {len(todo)} websites ({args.workers} in parallel, "
+        if max_sites:
+            todo = todo[:max_sites]
+        log(f"visiting {len(todo)} websites ({workers} in parallel, "
             f"{SITE_MIN_INTERVAL}s between requests per host, robots.txt respected) ...")
-        done = 0
-        with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-            futs = {pool.submit(crawl_employer, e, fetcher): e for e in todo}
-            for fut in as_completed(futs):
-                e = futs[fut]
-                try:
-                    fut.result()
-                except Exception as ex:  # one broken site must not stop the run
-                    e.notes.append(f"crawl error: {type(ex).__name__}")
-                done += 1
-                log(f"  [{done}/{len(todo)}] {e.name[:50]:50} email={'yes' if e.email else '-':3} trains={e.trains}")
+        n = 0
+        for e in run_pool(lambda emp: crawl_employer(emp, fetcher), todo, "Websites lesen"):
+            n += 1
+            log(f"  [{n}/{len(todo)}] {e.name[:50]:50} email={'yes' if e.email else '-':3} trains={e.trains}")
 
         # employers sharing one application address are one Betrieb for HR
         by_mail: dict[str, list[Employer]] = {}
@@ -1297,12 +1363,14 @@ def main(argv=None) -> int:
                     others = ", ".join(o.name for o in group if o is not e)
                     e.notes.append(f"same email as: {others}")
 
-    out = Path(args.out or f"pflege_{slugify(city)}_{radius:g}km.csv")
-    rows = write_csv(out, emps, args.delimiter)
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rows = write_csv(out, emps, delimiter)
     n_mail = sum(1 for r in rows if r["email"])
     n_train = sum(1 for r in rows if r["trains"] == "yes")
     log(f"wrote {len(rows)} rows to {out} ({n_mail} with email, {n_train} trains=yes)")
-    return 0
+    progress("Fertig", 1, 1)
+    return rows
 
 
 if __name__ == "__main__":

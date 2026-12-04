@@ -3,16 +3,24 @@
 Finds possible employers for an **Ausbildung als Pflegefachmann/Pflegefachfrau**
 around a German city, for Initiativbewerbungen.
 
-Windows (cmd), once:
+### Windows app (easiest)
 
-```bash
-winget install -e --id Python.Python.3.12
-winget install -e --id Git.Git
-git clone -b claude/happy-clarke-081fsn https://github.com/aminehaouam/maps.git
-cd maps
-py -m pip install -r requirements.txt
-py pflege_finder.py --delimiter ";"
-```
+1. Download **PflegeFinder.exe**:
+   https://github.com/aminehaouam/maps/releases/download/app-latest/PflegeFinder.exe
+2. Double-click it. No installation, no Python needed. On the first start
+   Windows may show "Windows hat den PC geschützt": click **Weitere
+   Informationen → Trotzdem ausführen** (the app is not code-signed).
+3. Enter a city and radius, click **Suche starten**.
+
+In the app you can filter the results (only with e-mail, only "bildet aus",
+only core matches, hide rows with a status), see where each e-mail, contact
+and Ausbildung mention was found, open those pages, copy the e-mail, and set
+**Mein Status** per employer; it is saved straight into the CSV. Results are
+saved in `Dokumente\PflegeFinder` (changeable) and the last file opens again
+on the next start. The .exe is rebuilt automatically by GitHub Actions on
+every change (`.github/workflows/build-windows.yml`).
+
+### Command line
 
 Linux/macOS:
 
