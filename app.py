@@ -324,6 +324,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
+        if u.path.startswith("/fonts/"):   # fonts ship with the app: no internet needed for the window
+            host = (self.headers.get("Host") or "").split(":")[0]
+            f = (RES_DIR / "fonts" / Path(u.path).name)
+            if host not in ("127.0.0.1", "localhost") or not f.is_file():
+                return self._send(404, b"", "text/plain")
+            ctype = "text/css; charset=utf-8" if f.suffix == ".css" else "font/woff2"
+            return self._send(200, f.read_bytes(), ctype)
         if u.path == "/":
             if parse_qs(u.query).get("t", [""])[0] != TOKEN:
                 return self._send(403, b"Forbidden", "text/plain")
@@ -486,15 +493,28 @@ def find_edge() -> str | None:
     return next((c for c in cands if c and Path(c).exists()), None)
 
 
+# The window is a separate Edge profile. Without these flags Edge treats it as a
+# fresh browser and starts downloading components, extensions, safety lists,
+# sync and updates in the background, which the app does not need.
+QUIET_BROWSER_FLAGS = [
+    "--no-first-run", "--no-default-browser-check", "--disable-default-apps",
+    "--disable-component-update", "--disable-background-networking", "--disable-extensions",
+    "--disable-component-extensions-with-background-pages", "--disable-sync", "--disable-domain-reliability",
+    "--disable-client-side-phishing-detection", "--safebrowsing-disable-auto-update", "--disable-breakpad",
+    "--metrics-recording-only", "--no-pings", "--disable-notifications", "--no-service-autorun",
+    "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,"
+    "CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions,SpareRendererForSitePerProcess",
+]
+
+
 def open_window(url: str) -> subprocess.Popen | None:
     if env("NO_WINDOW"):
         return None
     exe = find_edge()
     if exe:
         profile = app_dir() / "window"
-        return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={profile}",
-                                 "--window-size=1320,860", "--no-first-run", "--no-default-browser-check",
-                                 "--disable-features=Translate"])
+        return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={profile}", "--window-size=1320,860",
+                                 *QUIET_BROWSER_FLAGS])
     webbrowser.open(url)
     return None
 
@@ -532,6 +552,9 @@ def selftest(report: str) -> int:
         httpd, url = serve()
         html = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
         ok &= "JobFinder" in html and TOKEN in html
+        ok &= "/fonts/fonts.css" in html
+        css = urllib.request.urlopen(url.split("?")[0] + "fonts/fonts.css", timeout=10).read().decode("utf-8")
+        ok &= ".woff2" in css and "googleapis" not in css
         req = urllib.request.Request(url.split("?")[0] + "api/state", headers={"X-Token": TOKEN})
         st = json.loads(urllib.request.urlopen(req, timeout=10).read())
         ok &= "settings" in st
