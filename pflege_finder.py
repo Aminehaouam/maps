@@ -82,7 +82,9 @@ def log(msg: str) -> None:
 
 
 def slugify(s: str) -> str:
-    s = unicodedata.normalize("NFKD", s.replace("ß", "ss"))
+    for a, b in (("ß", "ss"), ("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("Ä", "Ae"), ("Ö", "Oe"), ("Ü", "Ue")):
+        s = s.replace(a, b)
+    s = unicodedata.normalize("NFKD", s)
     s = s.encode("ascii", "ignore").decode()
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")
 
@@ -524,10 +526,13 @@ LINK_KEYWORDS = [
 ]
 FALLBACK_PATHS = ["/impressum", "/kontakt", "/karriere", "/ausbildung"]
 
-TRAIN_TERM = r"pflegefach\s*(?:mann|frau|leute|person|männer|frauen|mann\s*/\s*-?\s*frau|frau\s*/\s*-?\s*mann|kraft)" \
-             r"|pflegefach(?:mann|frau)\s*\(|generalistisch\w*\s+(?:pflege)?ausbildung|pflegeausbildung" \
-             r"|ausbildung\s+(?:in\s+der\s+|zur\s+|zum\s+)?pflege\b"
-TRAIN_CONTEXT = r"ausbild|azubi|auszubildend|lehrstelle|praxiseinsatz|pflegeschule"
+# "Pflegefachkraft" alone is a job title for already trained staff, so it only
+# counts as "Ausbildung zur Pflegefachkraft"; bare "Pflegeausbildung" is often
+# just a menu entry, so every term also needs a separate training word nearby.
+TRAIN_TERM = (r"pflegefach\s*-?\s*(?:mann|frau|leute|person|männer|frauen)"
+              r"|generalistisch\w*\s+(?:pflege)?ausbildung|generalistik"
+              r"|ausbildung\w*[^.]{0,40}?\bpflegefachkraft\b(?!\w*\s*(?:m/w|w/m))")
+TRAIN_CONTEXT = r"ausbildung|azubi|auszubildend|ausbildungsplatz|ausbildungsstart|ausbildungsbeginn|lehrstelle|pflegeschule|berufsfachschule"
 TRAIN_RE = re.compile(TRAIN_TERM, re.I)
 TRAIN_CTX_RE = re.compile(TRAIN_CONTEXT, re.I)
 
@@ -655,11 +660,15 @@ def page_kind(url: str, link_text: str = "") -> str:
 def find_trains(text: str) -> str:
     """Return a short evidence snippet if the page mentions training Pflegefachleute."""
     for m in TRAIN_RE.finditer(text):
-        lo, hi = max(0, m.start() - 250), min(len(text), m.end() + 250)
-        window = text[lo:hi]
+        lo, hi = max(0, m.start() - 150), min(len(text), m.end() + 150)
+        window = text[lo:m.start()] + " | " + text[m.end():hi]
         term = m.group(0).lower()
-        if "ausbildung" in term or TRAIN_CTX_RE.search(window):
-            snip = text[max(0, m.start() - 80):m.end() + 80].replace("\n", " ")
+        # "abgeschlossene Ausbildung als Pflegefachkraft" is a hiring requirement
+        if re.search(r"abgeschlossen|voraussetzung|examiniert|qualifikation als|erfolgreich", text[max(0, m.start() - 60):m.end()], re.I):
+            continue
+        strong = term.startswith("ausbildung") or "generalist" in term
+        if strong or TRAIN_CTX_RE.search(window):
+            snip = text[max(0, m.start() - 90):m.end() + 90].replace("\n", " ")
             return re.sub(r"\s+", " ", snip).strip()
     return ""
 
