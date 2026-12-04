@@ -102,7 +102,7 @@ CSV_FIELDS = [
     "website_source", "other_emails", "osm_email", "phone", "notes", "osm_ids", "lat", "lon",
 ]
 USER_FIELDS = ("status", "status_date", "my_notes")   # yours: kept on every run
-RESULT_VERSION = 5   # bump when website extraction changes, so cached results are re-read
+RESULT_VERSION = 11   # bump when website extraction changes, so cached results are re-read
 
 # --------------------------------------------------------------------------
 # small helpers
@@ -620,9 +620,10 @@ LINK_KEYWORDS = [
     (r"ausbildung|azubi|pflegeschule|generalistik|pflegefach|lehrstelle|nachwuchs|schüler", 10),
     (r"karriere|jobs?\b|stellen|bewerb|arbeiten-bei|mitarbeit|personal|team-werden|wir-suchen", 8),
     (r"impressum|imprint", 7),
-    (r"kontakt|contact|ansprechpartner|team", 5),
+    (r"kontakt|contact|ansprechpartner|team|ueber-uns|über uns|wir-ueber-uns", 5),
 ]
-FALLBACK_PATHS = ["/impressum", "/kontakt", "/karriere", "/ausbildung"]
+FALLBACK_PATHS = ["/impressum", "/kontakt", "/karriere", "/ausbildung", "/jobs", "/team", "/ueber-uns"]
+LINK_BOOST = r"pflege"   # set per section in run_search: links with this word are read first
 
 ROLE_WORDS = [
     ("Praxisanleitung", r"praxisanleit\w*"),
@@ -630,15 +631,47 @@ ROLE_WORDS = [
     ("Pflegedienstleitung", r"pflegedienstleit\w*|\bpdl\b"),
     ("Personalabteilung", r"personal(?:abteilung|leitung|leiter\w*|referent\w*|wesen|management)|recruit\w*|human resources"),
     ("Einrichtungsleitung", r"einrichtungsleit\w*|heimleit\w*|hausleit\w*|standortleit\w*"),
-    ("Betriebsleitung", r"betriebsleit\w*|niederlassungsleit\w*|elektromeister\w*|projektleit\w*|"
-                        r"bauleit\w*|technische\w* leit\w*"),
+    ("Betriebsleitung", r"betriebsleit\w*|niederlassungsleit\w*|elektromeister\w*|technische\w* leit\w*"),
     ("Hotel-/Restaurantleitung", r"hoteldirekt\w*|hotelleit\w*|restaurantleit\w*|f&b|food\s*(?:&|and)\s*beverage|"
-                                 r"bankettleit\w*|küchenchef\w*|direktor(?:in)?\b|betreiber\w*"),
-    ("Ansprechpartner", r"ansprechpart\w*|ihr\w*\s+kontakt|bewerbungen\s+(?:bitte\s+)?an"),
+                                 r"bankettleit\w*|direktor(?:in)?\b|betreiber\w*"),
+    ("Ansprechpartner", r"ansprechpart\w*|ihr\w*\s+kontakt|bewerbungen\s+(?:bitte\s+)?an|"
+                        r"(?:fragen|bewerbung)\w*\s+(?:richten\s+sie\s+)?an|wende\w*\s+(?:dich|sie\s+sich)\s+an"),
     ("Pflegedirektion", r"pflegedirekt\w*"),
     ("Geschäftsführung", r"geschäftsführ\w*|vorstand|inhaber\w*"),
 ]
 ROLE_PRIORITY = {r: i for i, (r, _) in enumerate(ROLE_WORDS)}
+# who you should write to, best first. For an Ausbildung the person in charge
+# of trainees; for a job the person the company names for applications. The
+# owner/Geschäftsführung (from the Impressum) is the fallback: in a small
+# Betrieb that is the right person anyway.
+CONTACT_ORDER = {
+    "ausbildung": ["Ausbildungsleitung", "Praxisanleitung", "Ansprechpartner", "Personalabteilung",
+                   "Pflegedienstleitung", "Einrichtungsleitung", "Betriebsleitung", "Hotel-/Restaurantleitung",
+                   "Pflegedirektion", "Geschäftsführung"],
+    "job": ["Ansprechpartner", "Personalabteilung", "Betriebsleitung", "Einrichtungsleitung",
+            "Hotel-/Restaurantleitung", "Pflegedienstleitung", "Ausbildungsleitung", "Pflegedirektion",
+            "Praxisanleitung", "Geschäftsführung"],
+}
+APPLY_NEAR_RE = re.compile(r"bewerb|ansprechpart|fragen\s+(?:zur|zum|rund)|kontakt\s+für|wende\w*\s+(?:dich|sie)", re.I)
+
+
+def contact_score(c: tuple, kind: str, emails, page_bonus: int = 0) -> int:
+    """Lower is better: role for this kind of search, then application context,
+    page type, and whether the person's surname is in the chosen e-mail."""
+    near_apply, name = c[1], c[2]
+    order = CONTACT_ORDER[kind]
+    role = name.rsplit("(", 1)[-1].rstrip(")")
+    sc = (order.index(role) if role in order else len(order)) * 10 + page_bonus * 4
+    if near_apply:
+        sc -= 15
+    surname = re.sub(r"\s*\(.*$", "", name).split()[-1].lower() if name.strip() else ""
+    surname = surname.translate(str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"}))
+    if isinstance(emails, str):
+        emails = [emails]
+    locals_ = [e.split("@")[0].replace("-", "").replace(".", "") for e in emails if e]
+    if len(surname) >= 3 and any(surname in loc for loc in locals_):
+        sc -= 25   # t.riechel@… belongs to Tanja Riechel: write to her
+    return sc
 NAME_TOKEN = r"[A-ZÄÖÜ][a-zäöüßéè]+(?:-[A-ZÄÖÜ][a-zäöüßéè]+)?"
 # names never span a line break: only spaces between the parts
 PERSON_RE = re.compile(
@@ -665,11 +698,23 @@ NAME_STOP = {
 }
 
 
+PLACEHOLDER_RE = re.compile(r"^(?:x+|mustermann|musterfrau|muster|beispiel|vorname|nachname|name|test)$", re.I)
+
+
+def clean_person(person: str) -> str:
+    """'Frau Paulina Tschernjavskij Herr' -> 'Frau Paulina Tschernjavskij' (next person's title)."""
+    return re.sub(r"(?:\s+(?:Frau|Herr|Herrn|und|sowie))+$", "", person.strip())
+
+
 def plausible_name(person: str) -> bool:
     words = [w for w in re.split(r"[ .]+", person) if w and w not in ("Dr", "Prof", "med", "Frau", "Herr")]
     if not words or len(words) > 3:
         return False
+    if any(w in ("Frau", "Herr", "Herrn") for w in re.split(r"[ .]+", person)[1:]):
+        return False   # two people run together
     for w in words:
+        if PLACEHOLDER_RE.match(w) or re.fullmatch(r"(\w)\1{2,}", w.lower()):
+            return False   # "Frau Xxxx", "Max Mustermann": template text, not a person
         if w in NAME_STOP or any(part in NAME_STOP for part in w.split("-")):
             return False
         if len(w) > 3 and NOT_NAME_SUFFIX.search(w):
@@ -721,21 +766,99 @@ def extract_emails(html: str, soup: BeautifulSoup, text: str) -> list[str]:
     return out
 
 
-def score_email(email: str, site_dom: str, page_kind: str) -> int:
+EMAIL_DEPT_RE = r"pdl|pflegedienst|leitung|heimleit|einrichtung|pflege"   # set per section in run_search
+EMAIL_SCHOOL_RE = r"^bfs|pflegeschule|schule|akademie|bildungszentrum|bildung"
+JUNK_LOCAL_RE = re.compile(
+    r"datenschutz|dsb|privacy|webmaster|presse|press|noreply|no-reply|abuse|marketing|rechnung|"
+    r"buchhaltung|newsletter|shop|bestellung|order|support|reklamation|fundbuero|fundbüro|fundsache|"
+    r"ticket|kasse|reservier|booking|buchung|gutschein|spende|patient|termin|besuch")
+FOREIGN_TLD = (".ch", ".at", ".fr", ".it", ".nl", ".pl", ".es", ".uk", ".be", ".lu", ".dk", ".cz", ".se", ".no")
+GENERIC_LOCAL = re.compile(r"bewerb|karriere|jobs?|personal|ausbildung|azubi|recruit|^hr$|stellen|info|kontakt|"
+                           r"contact|mail|post|office|verwaltung|empfang|zentrale|team|service|hotel|rezeption|"
+                           r"reservierung|leitung|pdl|pflege|direktion|gm$|fb$")
+
+
+FREEMAIL = {"gmail.com", "googlemail.com", "web.de", "gmx.de", "gmx.net", "t-online.de", "yahoo.de", "yahoo.com",
+            "hotmail.com", "hotmail.de", "outlook.com", "outlook.de", "live.de", "freenet.de", "arcor.de", "icloud.com"}
+# big German cities: an address naming one of these belongs to another branch (unless it is this town)
+OTHER_CITY_RE = re.compile(
+    r"(?<![a-z])(?:berlin|hamburg|muenchen|munich|koeln|frankfurt|stuttgart|duesseldorf|dortmund|essen|leipzig|bremen|dresden|"
+    r"hannover|nuernberg|duisburg|bochum|wuppertal|bielefeld|bonn|muenster|mannheim|karlsruhe|augsburg|wiesbaden|"
+    r"moenchengladbach|gelsenkirchen|aachen|braunschweig|kiel|chemnitz|halle|magdeburg|freiburg|krefeld|mainz|"
+    r"luebeck|erfurt|oberhausen|rostock|kassel|hagen|potsdam|saarbruecken|hamm|ludwigshafen|oldenburg|osnabrueck|"
+    r"leverkusen|heidelberg|darmstadt|solingen|regensburg|herne|paderborn|neuss|ingolstadt|offenbach|fuerth|"
+    r"wuerzburg|ulm|heilbronn|pforzheim|wolfsburg|goettingen|bottrop|reutlingen|koblenz|bremerhaven|recklinghausen|"
+    r"erlangen|bergischgladbach|remscheid|jena|trier|salzgitter|moers|siegen|hildesheim|cottbus|kaiserslautern)(?![a-z])")
+
+
+def surname_of(contact: str) -> str:
+    name = re.sub(r"\s*\(.*$", "", contact or "").split()
+    sur = name[-1].lower() if name else ""
+    return sur.translate(str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", "é": "e"}))
+
+
+def looks_personal(local: str) -> bool:
+    """m.negm, tanja.riechel, triechel: a person's own address, not a department."""
+    return bool(re.fullmatch(r"[a-z]{1,12}[._-][a-z-]{2,20}", local)) and not GENERIC_LOCAL.search(local)
+
+
+def score_email(email: str, site_dom: str, page_kind: str, near_apply: bool = False, town: str = "",
+                contact_surname: str = "") -> int:
+    """Higher is better. Application addresses first, then department, then
+    general; where it was written (next to "Bewerbung", on the Ausbildung or
+    Karriere page); own domain; own town rather than another branch; and the
+    contact person's own address rather than someone else's."""
     local, dom = email.split("@", 1)
+    plain = local.replace("-", "").replace(".", "").replace("_", "")
     s = 0
     if re.search(r"bewerb|karriere|jobs?$|^job|personal|ausbildung|azubi|recruit|^hr$|stellen", local):
         s += 50
-    elif re.search(r"pdl|pflegedienst|leitung|heimleit|einrichtung|pflege", local):
+    elif EMAIL_SCHOOL_RE and re.search(EMAIL_SCHOOL_RE, local):
+        s += 45   # bfs-pflege@, pflegeschule@: the school takes the Ausbildung applications
+    elif EMAIL_DEPT_RE and re.search(EMAIL_DEPT_RE, local):
         s += 30
     elif re.search(r"^(info|kontakt|contact|mail|post|office|verwaltung|empfang|zentrale)", local):
         s += 15
-    if re.search(r"datenschutz|dsb|privacy|webmaster|presse|press|noreply|no-reply|abuse|marketing|rechnung|buchhaltung", local):
+    if JUNK_LOCAL_RE.search(local):
         s -= 60
+    if re.search(r"praktikum|praktika|werkstudent|schuelerpraktik|ehrenamt|fsj|bfd|freiwillig", local):
+        s -= 30   # internships / volunteering, not Ausbildung or a job
+    if dom.lower() in FREEMAIL:
+        s -= 20   # a private mailbox; the company's own address is safer
+    other = OTHER_CITY_RE.search(local.lower() + " " + dom.lower())
+    if other and other.group(0) != town:
+        s -= 40   # jobs@vapiano-duesseldorf.de for the restaurant in Göttingen
     if registered_domain(dom) == site_dom:
         s += 25
-    s += {"ausbildung": 8, "karriere": 6, "kontakt": 3, "impressum": 2}.get(page_kind, 0)
+    if dom.endswith(FOREIGN_TLD) and not site_dom.endswith(dom.rsplit(".", 1)[-1]):
+        s -= 35   # e.g. basel.plaza@losteria.ch for a restaurant in Göttingen
+    if near_apply:
+        s += 20   # written right next to "Bewerbungen an", "Ihre Ansprechpartnerin" ...
+    if town and len(town) >= 4 and (town in plain or town in dom.replace("-", "")):
+        s += 20   # goettingen@..., the branch in this town
+    if contact_surname and len(contact_surname) >= 3 and contact_surname in plain and dom.lower() not in FREEMAIL:
+        s += 30   # the contact person's own address at the company
+    elif looks_personal(local):
+        s -= 15   # someone else's personal address
+    s += {"ausbildung": 8, "karriere": 6, "kontakt": 3, "impressum": 2, "offtopic": -10}.get(page_kind, 0)
     return s
+
+
+# pages about courses, internships, volunteering or press: their "Bewerbung" is not yours
+OFFTOPIC_PAGE_RE = re.compile(r"fortbildung|weiterbildung|fachweiterbildung|praktik|ehrenamt|freiwillig|fsj|bfd|"
+                              r"presse|news|aktuelles|veranstaltung|kurs|seminar|studium|patienten|besucher")
+
+
+def email_near_apply(email: str, text: str) -> bool:
+    i = text.lower().find(email.lower())
+    return i >= 0 and bool(APPLY_NEAR_RE.search(text[max(0, i - 220):i + len(email) + 60]))
+
+
+def town_slug(emp) -> str:
+    town = emp.tags.get("addr:city") or (re.search(r"\d{5}\s+([^,]+)$", emp.address or "") or [None, ""])[1]
+    words = [slugify(w).replace("_", "") for w in re.split(r"[\s./()-]+", town or "")]
+    words = [w for w in words if len(w) >= 4 and w not in ("stadt", "kreis", "landkreis", "bad")]
+    return max(words, key=len) if words else ""
 
 
 def page_kind(url: str, link_text: str = "") -> str:
@@ -749,8 +872,8 @@ def page_kind(url: str, link_text: str = "") -> str:
     return "start"
 
 
-def find_contacts(text: str) -> list[tuple[int, str]]:
-    """Return (priority, 'Name (Rolle)') candidates found near role words."""
+def find_contacts(text: str) -> list[tuple[int, bool, str]]:
+    """Return (role priority, near application words, 'Name (Rolle)') candidates."""
     results = []
     for role, pat in ROLE_WORDS:
         for m in re.finditer(pat, text, re.I):
@@ -768,8 +891,10 @@ def find_contacts(text: str) -> list[tuple[int, str]]:
                     pb = list(PERSON_RE.finditer(before))
                     if pb and len(before) - pb[-1].end() < 40:
                         person = f"{pb[-1].group(1).replace('Herrn', 'Herr')} {pb[-1].group(2)}"
+            person = clean_person(person) if person else person
             if person and plausible_name(person):
-                results.append((ROLE_PRIORITY[role], f"{person} ({role})"))
+                near = bool(APPLY_NEAR_RE.search(text[max(0, m.start() - 250):m.end() + 250]))
+                results.append((ROLE_PRIORITY[role], near, f"{person} ({role})"))
     return results
 
 
@@ -791,7 +916,7 @@ def collect_links(soup: BeautifulSoup, base_url: str, site_dom: str) -> list[tup
         for pat, w in LINK_KEYWORDS:
             if re.search(pat, hay):
                 score = max(score, w)
-        if re.search(r"pflege", hay) and score:
+        if LINK_BOOST and re.search(LINK_BOOST, hay) and score:
             score += 2
         if score and (url not in out or out[url][0] < score):
             out[url] = (score, url, txt)
@@ -1018,7 +1143,8 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
 
     queue: list[tuple[int, str, str]] = [(100, first["final_url"], "")]
     visited: set[str] = set()
-    emails: dict[str, tuple[int, str]] = {}
+    emails: dict[str, tuple] = {}    # address -> (score, page, page kind, next to application words)
+    town = town_slug(emp)
     contacts: list[tuple[int, int, str, str]] = []
     pages = 0
     fallback_added = False
@@ -1046,14 +1172,17 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
         links = collect_links(soup, src, site_dom)
         text = page_text(soup)
 
+        offtopic = OFFTOPIC_PAGE_RE.search(urllib.parse.urlparse(src).path.lower())
         for e in extract_emails(res["text"], soup, text):
-            sc = score_email(e, site_dom, kind)
+            near = email_near_apply(e, text) and not offtopic
+            mkind = "offtopic" if offtopic else kind
+            sc = score_email(e, site_dom, mkind, near, town)
             if e not in emails or emails[e][0] < sc:
-                emails[e] = (sc, src)
+                emails[e] = (sc, src, mkind, near)
 
         kind_bonus = {"ausbildung": 0, "karriere": 1, "kontakt": 2, "start": 3, "impressum": 4}[kind]
-        for prio, c in find_contacts(text):
-            contacts.append((prio, kind_bonus, c, src))
+        for prio, near, c in find_contacts(text):
+            contacts.append((prio, near, c, src, kind_bonus))
 
         if emp.evidence != "yes":
             ev = find_evidence(text, profile.evidence)
@@ -1081,16 +1210,24 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
                 if path.strip("/") not in have:
                     queue.append((1, root + path, ""))
 
-    if emails:
-        ranked = sorted(emails.items(), key=lambda kv: -kv[1][0])
-        best, (score, src) = ranked[0]
-        if score > -30 and (not emp.email or from_ad(emp.email_source)):
-            set_email(emp, best, src, [e for e, _ in ranked[1:6]])
-        else:
-            emp.other_emails = " ".join(dict.fromkeys(e for e, _ in ranked[1:6] if e != emp.email))
+    # 1. the person to write to (a person whose own address is on the site counts more)
     if contacts and (not emp.contact or from_ad(emp.contact_source)):
-        contacts.sort(key=lambda c: (c[0], c[1]))
+        contacts.sort(key=lambda c: contact_score(c, profile.kind, list(emails), c[4]))
         set_contact(emp, contacts[0][2], contacts[0][3])
+    # 2. the address that fits: application address or that person's own, not someone else's
+    if emails:
+        sur = surname_of(emp.contact)
+        ranked = sorted(((e, score_email(e, site_dom, kind_, near, town, sur), src)
+                         for e, (_, src, kind_, near) in emails.items()), key=lambda x: -x[1])
+        best, score, src = ranked[0]
+        b_local, b_dom = best.split("@", 1)
+        # a small Betrieb's only address may be t-online/gmx or a person's: lower rank, never dropped
+        usable = score > -30 or (not JUNK_LOCAL_RE.search(b_local)
+                                 and (b_dom.lower() in FREEMAIL or registered_domain(b_dom) == site_dom))
+        if usable and (not emp.email or from_ad(emp.email_source)):
+            set_email(emp, best, src, [e for e, _, _ in ranked[1:6]])
+        else:
+            emp.other_emails = " ".join(dict.fromkeys(e for e, _, _ in ranked[1:6] if e != emp.email))
     emp.notes.append(f"{pages} pages checked")
 
 
@@ -1383,7 +1520,9 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
         mails = [m.lower().strip(".") for m in EMAIL_RE.findall(deobfuscate(text))]
         mails = [m for m in mails if not m.endswith(BAD_EMAIL_END)]
         if mails and not emp.email:
-            mails.sort(key=lambda m: -score_email(m, registered_domain(m.split("@")[1]), "karriere"))
+            sur = surname_of(emp.contact)
+            mails.sort(key=lambda m: -score_email(m, registered_domain(m.split("@")[1]), "karriere",
+                                                  email_near_apply(m, text), town_slug(emp), sur))
             emp.email, emp.email_source = mails[0], ad["url"]
             emp.other_emails = " ".join(dict.fromkeys(mails[1:6]))
         elif mails and mails[0] != emp.email:
@@ -1391,8 +1530,8 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
         if not emp.contact:
             cands = find_contacts(text)
             if cands:
-                cands.sort()
-                emp.contact, emp.contact_source = cands[0][1], ad["url"]
+                cands.sort(key=lambda c: contact_score(c, profile.kind, emp.email))
+                emp.contact, emp.contact_source = cands[0][2], ad["url"]
         if not emp.international or not emp.international.startswith("nein"):
             fl = international_flag(text)
             if fl and emp.international and not fl.startswith("nein"):
@@ -1519,13 +1658,19 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
                max_sites: int = 0, use_ads: bool = True, zeitarbeit: bool = False,
                stop: threading.Event | None = None) -> list[dict]:
     """The whole pipeline. Saves `out` while it runs; returns the final rows."""
-    global TYPE_RANK, DOMAIN_GENERIC_EXTRA, DOMAIN_PREFIXES
+    global TYPE_RANK, DOMAIN_GENERIC_EXTRA, DOMAIN_PREFIXES, LINK_BOOST, EMAIL_DEPT_RE, EMAIL_SCHOOL_RE
     stop = stop or threading.Event()
     profile = PROFILES[profile_key]
     TYPE_RANK = profile.type_rank
     DOMAIN_GENERIC_EXTRA = set(profile.domain_generic)
     DOMAIN_PREFIXES = ["pflegedienst", "pflege"] if profile.key == "pflege" else (
         ["elektro", "elektrotechnik"] if profile.key.startswith("elektro") else ["hotel", "restaurant"])
+    EMAIL_SCHOOL_RE = r"^bfs|pflegeschule|schule|akademie|bildungszentrum|bildung" if profile.key == "pflege" else ""
+    EMAIL_DEPT_RE = {"pflege": r"pdl|pflegedienst|leitung|heimleit|einrichtung|pflege",
+                     "gastro": r"leitung|hotel|restaurant|direktion|^gm$|bankett|event|veranstaltung|rezeption",
+                     }.get(profile.key, r"leitung|technik|elektro|betrieb")
+    LINK_BOOST = {"pflege": r"pflege", "gastro": r"restaurant|service|gastro|hotelfach|veranstaltung"}.get(
+        profile.key, r"elektro")
     big = place["mode"] != "radius"
     workers = workers or (12 if big else 6)
     out = Path(out)
