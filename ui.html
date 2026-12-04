@@ -136,9 +136,8 @@ select.sort { border: 1px solid var(--line); border-radius: var(--r-s); backgrou
 .filters { flex-wrap: wrap; row-gap: 6px; }
 .chip.warn b { color: var(--s-beworben); }
 .running .filters { display: flex; }
-.running .bar { flex-direction: column; align-items: stretch; }
-.progress { display: none; flex: 1; align-items: center; gap: 16px; }
-.running .progress { display: flex; }
+
+.progress { display: flex; flex: 1; align-items: center; gap: 16px; }
 .running .filters { display: none; }
 .progress .track { flex: 1; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
 .progress .fill { height: 100%; width: 0; background: var(--kasack); transition: width .4s ease; }
@@ -239,6 +238,42 @@ dialog .dbody { padding: 14px 22px 22px; }
 .folder { display: flex; gap: 8px; align-items: center; padding: 14px 0 4px; }
 .folder code { flex: 1; background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-s); padding: 6px 10px; font: 13px/1.4 Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 pre.log { background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-s); padding: 12px; height: 340px; overflow: auto; font: 12.5px/1.45 Consolas, monospace; margin: 0; white-space: pre-wrap; }
+/* ---------- is it working? ---------- */
+.health { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; padding: 6px 12px; border-radius: 999px; background: var(--line-2); color: var(--ink-2); white-space: nowrap; }
+.health .light { width: 10px; height: 10px; border-radius: 50%; background: #8A97A8; flex: none; }
+.health.ready .light { background: #2E7D3E; }
+.health.busy { background: var(--kasack-wash); color: var(--kasack-deep); }
+.health.busy .light { background: var(--kasack); animation: pulse 1.2s ease-in-out infinite; }
+.health.warn { background: var(--s-beworben-bg); color: #7A4C00; }
+.health.warn .light { background: #D08A00; }
+.health.error { background: var(--s-absage-bg); color: var(--s-absage); }
+.health.error .light { background: var(--s-absage); }
+@keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.75); } }
+.runinfo { display: none; padding: 12px 28px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.running .runinfo { display: block; }
+.steps { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 0 0 10px; padding: 0; list-style: none; font-size: 13.5px; }
+.steps li { display: flex; align-items: center; gap: 6px; padding: 3px 10px 3px 6px; border-radius: 999px; color: var(--ink-3); }
+.steps li .b { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line); display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; }
+.steps li.done { color: var(--kasack-deep); }
+.steps li.done .b { background: var(--kasack); border-color: var(--kasack); color: #fff; }
+.steps li.now { color: var(--ink); font-weight: 700; background: var(--kasack-wash); }
+.steps li.now .b { border-color: var(--kasack); border-top-color: transparent; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.runline { display: flex; align-items: center; gap: 16px; }
+.runmeta { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; font-size: 13.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.services { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 8px; font-size: 13.5px; }
+.svc { display: inline-flex; gap: 7px; align-items: baseline; color: var(--ink-2); }
+.svc .light { width: 8px; height: 8px; border-radius: 50%; background: #B8C2CE; display: inline-block; transform: translateY(-1px); }
+.svc.ok .light { background: #2E7D3E; } .svc.busy .light { background: var(--kasack); animation: pulse 1.2s infinite; }
+.svc.warn .light { background: #D08A00; } .svc.error .light { background: var(--s-absage); }
+.svc b { color: var(--ink); font-weight: 600; }
+.svc.error, .svc.error b { color: var(--s-absage); }
+.stall { margin-top: 8px; padding: 8px 12px; border-radius: var(--r-s); background: var(--s-beworben-bg); color: #6E4600; font-size: 14px; display: none; }
+.stall.show { display: block; }
+.banner.ok { background: var(--kasack-wash); color: var(--kasack-deep); }
+.banner.warn { background: var(--s-beworben-bg); color: #6E4600; }
+.lost { position: fixed; inset: auto 0 0 0; padding: 14px 28px; background: var(--s-absage); color: #fff; font-weight: 600; display: none; z-index: 10; }
+.lost.show { display: block; }
 .toast {
   position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px);
   background: var(--ink); color: #fff; padding: 10px 18px; border-radius: var(--r-s);
@@ -251,7 +286,7 @@ pre.log { background: var(--paper); border: 1px solid var(--line); border-radius
 
 body.empty main { grid-template-columns: 1fr; }
 body.empty .list, body.empty .filters { display: none; }
-body.empty:not(.running) .bar { display: none; }
+body.empty .bar { display: none; }
 .live { padding: 48px 40px; max-width: 760px; }
 .live h1 { font: 750 30px/1.15 var(--display); margin: 0 0 6px; letter-spacing: -0.015em; }
 .live > p { color: var(--ink-2); margin: 0 0 26px; }
@@ -282,10 +317,13 @@ body.empty:not(.running) .bar { display: none; }
     JobFinder
   </div>
   <nav class="tabs" id="tabs" role="tablist" aria-label="Bereich"></nav>
+  <div style="display:flex;gap:8px;align-items:center">
+  <span class="health ready" id="health" role="status" title="Zustand von JobFinder"><span class="light"></span><span id="healthText">Bereit</span></span>
   <button class="btn quiet icon-btn" id="settingsBtn" type="button" aria-label="Einstellungen">
     <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
     Einstellungen
   </button>
+  </div>
   <form class="sentence" id="searchForm" autocomplete="off">
     <span class="what" id="what">Ausbildungsbetriebe</span>
     <select id="mode" aria-label="Wo suchen">
@@ -305,12 +343,18 @@ body.empty:not(.running) .bar { display: none; }
 
 <div>
   <p class="banner" id="banner" role="alert"></p>
-  <div class="bar" id="bar">
-    <div class="progress" aria-live="polite">
+  <div class="runinfo" id="runinfo" aria-live="polite">
+    <ol class="steps" id="steps"></ol>
+    <div class="runline progress">
       <span class="phase" id="phase">Suche läuft</span>
       <div class="track"><div class="fill" id="fill"></div></div>
       <button class="btn quiet" type="button" id="logBtn2">Protokoll</button>
     </div>
+    <div class="runmeta"><span id="elapsed"></span><span id="alive"></span><span id="eta"></span></div>
+    <div class="services" id="services"></div>
+    <div class="stall" id="stall"></div>
+  </div>
+  <div class="bar" id="bar">
     <div class="filters" id="filters" role="group" aria-label="Liste filtern">
       <button class="chip" data-f="all" aria-pressed="true">Alle <b id="c-all">0</b></button>
       <button class="chip" data-f="mail" aria-pressed="false">Mit E-Mail <b id="c-mail">0</b></button>
@@ -367,6 +411,7 @@ body.empty:not(.running) .bar { display: none; }
 </dialog>
 
 <div class="toast" id="toast" role="status"></div>
+<div class="lost" id="lost" role="alert">JobFinder antwortet nicht mehr. Bitte das Fenster schließen und JobFinder neu starten. Deine Listen und dein Stand sind gespeichert.</div>
 
 <script>
 "use strict";
@@ -671,20 +716,75 @@ async function save(fields, msg) {
   } catch (e) { toast(e.message, true); }
 }
 
+/* ---------- is it working? ---------- */
+const STEPS = [
+  ["place", "Ort finden", ["Ort suchen"]],
+  ["map", "Karte durchsuchen", ["OpenStreetMap abfragen"]],
+  ["ads", "Stellenanzeigen", ["Stellenanzeigen laden", "Stellenanzeigen lesen"]],
+  ["find", "Websites suchen", ["Websites suchen"]],
+  ["read", "Websites lesen", ["Websites lesen"]],
+];
+const SERVICES = [["place", "Ortssuche"], ["map", "Kartenserver"], ["ads", "Arbeitsagentur"], ["web", "Websites"]];
+const STALL_S = 90;
+let phaseSeen = "", phaseStart = 0, failCount = 0, lastErrorShown = "", installShown = false;
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return `${sec} s`;
+  const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, ss = sec % 60;
+  return h ? `${h} Std. ${String(m).padStart(2, "0")} Min.` : `${m}:${String(ss).padStart(2, "0")} Min.`;
+}
+function setHealth(level, text) {
+  const h = $("#health"); h.className = "health " + level; $("#healthText").textContent = text;
+}
+function renderRun(s) {
+  const steps = STEPS.filter(([k]) => k !== "place" || (settings.mode || "radius") === "radius");
+  let cur = steps.findIndex(([, , ph]) => ph.includes(s.phase));
+  if (s.phase === "Fertig") cur = steps.length;
+  $("#steps").innerHTML = steps.map(([, label], i) =>
+    `<li class="${i < cur ? "done" : i === cur ? "now" : ""}"><span class="b">${i < cur ? "✓" : i + 1}</span>${label}</li>`).join("");
+  if (s.phase !== phaseSeen) { phaseSeen = s.phase; phaseStart = s.now; }
+  const pct = s.total ? Math.round(100 * s.done / s.total) : 0;
+  $("#fill").style.width = pct + "%";
+  $("#phase").textContent = s.total > 1 ? `${s.phase}: ${s.done.toLocaleString("de")} von ${s.total.toLocaleString("de")}` : `${s.phase} …`;
+  $("#elapsed").textContent = s.started_at ? `Läuft seit ${fmtDur(s.now - s.started_at)}` : "";
+  const idle = s.now - s.last_activity;
+  const sv = s.services || {};
+  const waitingOn = SERVICES.filter(([k]) => sv[k] && sv[k].level === "busy").map(([, l]) => l).pop();
+  const limit = waitingOn ? 300 : STALL_S;   // one map query may take a few minutes
+  $("#alive").textContent = idle < 3 ? "aktiv gerade eben"
+    : waitingOn ? `wartet seit ${fmtDur(idle)} auf Antwort: ${waitingOn}` : `letzte Aktivität vor ${fmtDur(idle)}`;
+  const spent = s.now - phaseStart;
+  if (s.total > 20 && s.done > 5 && spent > 20 && s.done < s.total) {
+    $("#eta").textContent = `dieser Schritt noch etwa ${fmtDur((s.total - s.done) * spent / s.done)}`;
+  } else $("#eta").textContent = "";
+  $("#services").innerHTML = SERVICES.filter(([k]) => sv[k]).map(([k, label]) =>
+    `<span class="svc ${esc(sv[k].level)}"><span class="light"></span><b>${label}:</b> ${esc(sv[k].text)}</span>`).join("");
+  const stall = $("#stall");
+  if (idle > limit) {
+    stall.textContent = `Seit ${fmtDur(idle)} keine Rückmeldung. Wahrscheinlich antwortet ein Server gerade langsam; die Suche wartet und läuft dann weiter. Wenn das länger als 10 Minuten so bleibt: „Suche stoppen“ und neu starten. Es geht nichts verloren.`;
+    stall.classList.add("show");
+  } else stall.classList.remove("show");
+  const levels = Object.values(sv).map((x) => x.level);
+  if (levels.includes("error")) setHealth("error", "Problem, siehe unten");
+  else if (idle > limit) setHealth("warn", "Wartet auf Server");
+  else if (levels.includes("warn")) setHealth("warn", "Sucht, Server langsam");
+  else setHealth("busy", "Sucht …");
+}
+
 /* ---------- polling ---------- */
 let wasRunning = false, lastLiveLoad = 0;
 async function poll() {
   try {
     const s = await api("/api/state"); window.lastState = s; settings = s.settings;
+    if (failCount) { failCount = 0; $("#lost").classList.remove("show"); }
     running = s.running;
     if (running) runProfile = settings.profile;
+    if (s.install_note && !installShown) { installShown = true; showBanner(s.install_note, "ok"); }
     document.body.classList.toggle("running", running);
     $("#searchBtn").hidden = running; $("#stopBtn").hidden = !running;
     for (const id of ["#city", "#radius", "#mode", "#state"]) $(id).disabled = running;
     if (running) {
-      const pct = s.total ? Math.round(100 * s.done / s.total) : 0;
-      $("#fill").style.width = pct + "%";
-      $("#phase").textContent = s.total > 1 ? `${s.phase}: ${s.done.toLocaleString("de")} von ${s.total.toLocaleString("de")}` : `${s.phase} …`;
+      renderRun(s);
       // the list fills while the search runs: reload the file it keeps saving
       if (s.current_file && profile === runProfile && Date.now() - lastLiveLoad > 6000) {
         lastLiveLoad = Date.now();
@@ -694,15 +794,29 @@ async function poll() {
     renderTabs();
     $("#log").textContent = s.logs.join("\n");
     if (wasRunning && !running) {
-      if (s.finished_file) { if (profile === runProfile) await loadFile(s.finished_file, true); toast(`Fertig: ${rows.length.toLocaleString("de")} Betriebe in der Liste`); }
-      if (s.error) showBanner(s.error);
+      if (s.finished_file && profile === runProfile) await loadFile(s.finished_file, true);
+      const took = s.started_at ? ` in ${fmtDur(s.now - s.started_at)}` : "";
+      const n = rows.length, nm = rows.filter((r) => r.email).length;
+      const few = n < 8 && (settings.mode || "radius") === "radius" ? ` Nur wenige Treffer: probier einen größeren Umkreis, z. B. ${Math.max(15, 2 * (+settings.radius || 10))} km. Websites, die schon gelesen wurden, gehen dann sofort.` : "";
+      if (s.finished_file && !s.error) showBanner(`Fertig${took}: ${n.toLocaleString("de")} ${n === 1 ? "Betrieb" : "Betriebe"}, ${nm.toLocaleString("de")} davon mit E-Mail.${few}`, "ok");
+      else if (s.finished_file) showBanner(s.error, "warn");
+      else if (s.error) showBanner(s.error, "error");
+      lastErrorShown = s.error && !s.finished_file ? s.error : "";
+    }
+    if (!running) {
+      if (lastErrorShown) setHealth("error", "Letzte Suche fehlgeschlagen");
+      else setHealth("ready", "Bereit");
     }
     wasRunning = running;
     if (!rows.length && selected < 0) renderDetail();
-  } catch (e) { /* app is closing */ }
-  setTimeout(poll, running ? 1000 : 4000);
+  } catch (e) {
+    if (++failCount >= 2) { $("#lost").classList.add("show"); setHealth("error", "Keine Verbindung zur App"); }
+  }
+  setTimeout(poll, running ? 1000 : failCount ? 3000 : 4000);
 }
-function showBanner(msg) { const b = $("#banner"); b.textContent = msg; b.classList.add("show"); }
+function showBanner(msg, kind = "error") {
+  const b = $("#banner"); b.textContent = msg; b.className = "banner show " + (kind === "error" ? "" : kind);
+}
 
 /* ---------- events ---------- */
 $("#searchForm").addEventListener("submit", async (e) => {
@@ -713,6 +827,8 @@ $("#searchForm").addEventListener("submit", async (e) => {
   try {
     await api("/api/search", { profile, mode, city: $("#city").value, radius: $("#radius").value, state: $("#state").value });
     wasRunning = true; running = true; runProfile = profile; document.body.classList.add("running");
+    lastErrorShown = ""; phaseSeen = ""; setHealth("busy", "Sucht …");
+    $("#services").innerHTML = ""; $("#steps").innerHTML = ""; $("#stall").classList.remove("show");
     rows = []; selected = -1; renderList(); renderDetail();
     $("#phase").textContent = "Vorbereiten …"; $("#fill").style.width = "0";
     $("#searchBtn").hidden = true; $("#stopBtn").hidden = false;

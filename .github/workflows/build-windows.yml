@@ -3,7 +3,7 @@ name: Build Windows app
 on:
   push:
     branches: [claude/happy-clarke-081fsn, main]
-    paths: [app.py, jobfinder.py, profiles.py, arbeitsagentur.py, ui.html, "fonts/**", requirements.txt, .github/scripts/edge_traffic.py, .github/workflows/build-windows.yml]
+    paths: [app.py, jobfinder.py, profiles.py, arbeitsagentur.py, ui.html, "fonts/**", requirements.txt, .github/workflows/build-windows.yml]
   workflow_dispatch:
 
 permissions:
@@ -21,15 +21,12 @@ jobs:
         run: python -m pip install -r requirements.txt pyinstaller
       - name: Build JobFinder.exe
         run: pyinstaller --noconfirm --onefile --windowed --name JobFinder --add-data "ui.html;." --add-data "fonts;fonts" app.py
-      - name: Self-test the exe (imports, HTTPS, Arbeitsagentur, classification, UI server)
+      - name: Self-test the exe (imports, HTTPS, Arbeitsagentur, classification, UI server, desktop icon)
         shell: pwsh
         run: |
           $p = Start-Process dist\JobFinder.exe -ArgumentList '--selftest', "$env:RUNNER_TEMP\selftest.txt" -Wait -PassThru
           Get-Content "$env:RUNNER_TEMP\selftest.txt"
           if ($p.ExitCode -ne 0) { exit 1 }
-      - name: Measure Edge background traffic (old vs. current window flags)
-        continue-on-error: true
-        run: python .github/scripts/edge_traffic.py
       - name: Publish download
         shell: bash
         env:

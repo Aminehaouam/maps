@@ -125,6 +125,10 @@ class State:
         self.settings.setdefault("my_name", "")
         self.current_file = ""
         self._contacted_cache: dict = {}
+        self.services: dict = {}          # place / map / ads / web -> {level, text, t}
+        self.last_activity = time.time()  # any log line, progress step or service answer
+        self.started_at = 0.0
+        self.install_note = ""
         self.settings.setdefault("broad", True)
         self.settings.setdefault("find_websites", True)
         self.settings.setdefault("radius", 10)
@@ -192,10 +196,17 @@ class State:
         with self.lock:
             self.logs.append(msg)
             del self.logs[:-400]
+            self.last_activity = time.time()
 
     def on_progress(self, phase: str, done: int, total: int):
         with self.lock:
             self.phase, self.done, self.total = phase, done, total
+            self.last_activity = time.time()
+
+    def on_status(self, service: str, level: str, text: str):
+        with self.lock:
+            self.services[service] = {"level": level, "text": text, "t": time.time()}
+            self.last_activity = time.time()
 
     def start(self, profile: str, place: dict) -> str:
         with self.lock:
@@ -203,6 +214,7 @@ class State:
                 return "Es läuft schon eine Suche."
             self.running, self.error, self.finished_file = True, "", ""
             self.logs, self.phase, self.done, self.total = [], "Vorbereiten", 0, 1
+            self.services, self.started_at, self.last_activity = {}, time.time(), time.time()
             self.stop.clear()
         if place["mode"] == "radius":
             place["radius"] = max(0.5, min(place["radius"], 100.0))
@@ -255,7 +267,9 @@ class State:
             cur = self.current_file if self.current_file and Path(self.current_file).exists() else ""
             return {"running": self.running, "phase": self.phase, "done": self.done, "total": self.total,
                     "logs": self.logs[-200:], "error": self.error, "finished_file": self.finished_file,
-                    "current_file": cur, "settings": self.settings, "files": self.files()}
+                    "current_file": cur, "settings": self.settings, "files": self.files(),
+                    "services": self.services, "now": time.time(), "started_at": self.started_at,
+                    "last_activity": self.last_activity, "install_note": self.install_note}
 
 
 def static_info() -> dict:
@@ -477,6 +491,63 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # --------------------------------------------------------------------------
+# install: a fixed copy of the exe plus a desktop and Start menu icon
+# --------------------------------------------------------------------------
+
+def install_dir() -> Path:
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Programs" / APP_NAME
+
+
+PS_SHORTCUT = r"""
+$ErrorActionPreference = 'Stop'
+$ws = New-Object -ComObject WScript.Shell
+foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('Programs'))) {
+  if (-not $dir) { continue }
+  $lnk = $ws.CreateShortcut((Join-Path $dir 'JobFinder.lnk'))
+  $lnk.TargetPath = $env:JF_TARGET
+  $lnk.WorkingDirectory = Split-Path $env:JF_TARGET
+  $lnk.IconLocation = "$env:JF_TARGET,0"
+  $lnk.Description = 'JobFinder: Arbeitgeber und Ausbildungsbetriebe finden'
+  $lnk.Save()
+}
+"""
+
+
+def install() -> str:
+    """Windows .exe only: copy itself to %LOCALAPPDATA%\\Programs\\JobFinder and put a
+    JobFinder icon on the desktop and in the Start menu, once. A newer download
+    replaces the installed copy. Returns a message for the window, or ''."""
+    if not (sys.platform.startswith("win") and getattr(sys, "frozen", False)):
+        return ""
+    me = Path(sys.executable).resolve()
+    target = install_dir() / f"{APP_NAME}.exe"
+    msg = ""
+    try:
+        if me != target.resolve():
+            fresh = not target.exists()
+            if fresh or me.stat().st_size != target.stat().st_size or me.stat().st_mtime > target.stat().st_mtime:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(me, target)
+                msg = "installed" if fresh else "updated"
+    except OSError:
+        # e.g. the installed copy is open right now: keep using it, or this one if there is none
+        target = target if target.exists() else me
+    if STATE.settings.get("shortcut_for") == str(target):
+        return "Neue Version installiert." if msg == "updated" else ""
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-Command", PS_SHORTCUT], env={**os.environ, "JF_TARGET": str(target)},
+                       capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                       check=True)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    STATE.settings["shortcut_for"] = str(target)
+    STATE.save_settings()
+    return ("JobFinder ist jetzt auf deinem Desktop und im Startmenü. "
+            "Die heruntergeladene Datei kannst du löschen.")
+
+
+# --------------------------------------------------------------------------
 # window
 # --------------------------------------------------------------------------
 
@@ -524,6 +595,7 @@ def serve(port: int = 0) -> tuple[ThreadingHTTPServer, str]:
     STATE = State()
     pf.LOG_HOOK = STATE.on_log
     pf.PROGRESS_HOOK = STATE.on_progress
+    pf.STATUS_HOOK = STATE.on_status
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd, f"http://127.0.0.1:{httpd.server_address[1]}/?t={TOKEN}"
@@ -559,6 +631,14 @@ def selftest(report: str) -> int:
         st = json.loads(urllib.request.urlopen(req, timeout=10).read())
         ok &= "settings" in st
         lines.append(f"ui + api: {ok}")
+        if sys.platform.startswith("win") and getattr(sys, "frozen", False):
+            note = install()
+            desk = subprocess.run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
+                                  capture_output=True, text=True, timeout=60).stdout.strip()
+            lnk = Path(desk) / "JobFinder.lnk"
+            inst = install_dir() / f"{APP_NAME}.exe"
+            lines.append(f"install: copy={inst.exists()} desktop icon={lnk.exists()} note={note!r}")
+            ok &= inst.exists() and lnk.exists()
         httpd.shutdown()
     except Exception as ex:  # report everything the build should know about
         ok = False
@@ -572,6 +652,10 @@ def main():
         sys.exit(selftest(sys.argv[2]))
     port = int(env("PORT", "0"))
     httpd, url = serve(port)
+
+    def do_install():
+        STATE.install_note = install()
+    threading.Thread(target=do_install, daemon=True).start()
     if env("NO_WINDOW"):
         print(url, flush=True)
     win = open_window(url)

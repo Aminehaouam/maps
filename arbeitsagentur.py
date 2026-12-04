@@ -27,6 +27,7 @@ class BAClient:
         self.s.headers.update({**HEADERS, "User-Agent": user_agent})
         self.lock = threading.Lock()
         self.last = 0.0
+        self.failures = 0     # requests that failed after all retries (shown in the app)
 
     def _get(self, url: str, params: dict | None = None) -> dict | None:
         if self.stop is not None and self.stop.is_set():
@@ -51,7 +52,9 @@ class BAClient:
             if r.status_code in (429, 503):
                 time.sleep(10 * (attempt + 1))
                 continue
+            self.failures += 1
             return None
+        self.failures += 1
         return None
 
     def search(self, was: str, angebotsart: int, wo: str | None = None, umkreis: int | None = None,

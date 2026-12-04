@@ -22,6 +22,17 @@ Four sections:
 
 Your results, statuses and settings from the old PflegeFinder app are taken over.
 
+On the first start JobFinder copies itself to `%LOCALAPPDATA%\Programs\JobFinder`
+and puts a **JobFinder icon on the desktop** and in the Start menu; the
+downloaded file can then be deleted. Starting a newer download replaces the
+installed copy.
+
+The light at the top right says whether everything works: **Bereit**,
+**Sucht …**, **Server langsam**, **Problem** or **Keine Verbindung zur App**.
+During a search you see the steps, how long it runs, when it was last active,
+and how each online service (Ortssuche, Kartenserver, Arbeitsagentur,
+Websites) is doing. If nothing moves for a while, it says so and what to do.
+
 What the app helps you with:
 
 * **Best first.** Employers with a current Arbeitsagentur ad, proof that they

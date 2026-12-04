@@ -111,6 +111,7 @@ RESULT_VERSION = 5   # bump when website extraction changes, so cached results a
 # The desktop app sets these to show messages and progress in its window.
 LOG_HOOK = None        # callable(str)
 PROGRESS_HOOK = None   # callable(phase: str, done: int, total: int)
+STATUS_HOOK = None     # callable(service: str, level: "busy"|"ok"|"warn"|"error", text: str)
 
 
 def log(msg: str) -> None:
@@ -123,6 +124,12 @@ def log(msg: str) -> None:
 def progress(phase: str, done: int, total: int) -> None:
     if PROGRESS_HOOK:
         PROGRESS_HOOK(phase, done, total)
+
+
+def status(service: str, level: str, text: str) -> None:
+    """Tell the app how an online service is doing: place, map, ads, web."""
+    if STATUS_HOOK:
+        STATUS_HOOK(service, level, text)
 
 
 class Stopped(Exception):
@@ -248,17 +255,23 @@ class OSMClient:
         key = re.sub(r"\s+", " ", query.strip())
         if not self.refresh:
             hit = self.cache.get("overpass", key, API_CACHE_TTL)
+            if hit is not None and not hit.get("elements") and self.cache.get("overpass", key, 3600) is None:
+                hit = None   # an empty answer is trusted for one hour only, in case a server was wrong
             if hit is not None:
                 log("Overpass: using cached result")
+                status("map", "ok", "aus dem Speicher (schon einmal abgefragt)")
                 return hit
         last_err = None
         for attempt in range(attempts):
             for ep in OVERPASS_ENDPOINTS:
                 try:
-                    log(f"Overpass: querying {urllib.parse.urlparse(ep).netloc} ...")
+                    host = urllib.parse.urlparse(ep).netloc
+                    log(f"Overpass: querying {host} ...")
+                    status("map", "busy", f"fragt {host} (Versuch {attempt + 1})")
                     r = self.s.post(ep, data={"data": query}, timeout=240)
                 except requests.RequestException as e:
                     last_err = f"{ep}: {type(e).__name__}"
+                    status("map", "warn", f"{host} nicht erreichbar, nächster Server")
                     continue
                 if r.status_code == 200 and r.headers.get("content-type", "").startswith("application/json"):
                     data = r.json()
@@ -267,16 +280,19 @@ class OSMClient:
                         last_err = f"{ep}: {remark[:120]}"
                         continue
                     self.cache.put("overpass", key, data)
+                    status("map", "ok", f"{host} hat geantwortet")
                     return data
                 if r.status_code in (429, 504):
                     # rate-limited or overloaded: honour Retry-After, try next mirror
                     ra = r.headers.get("Retry-After")
                     pause = min(int(ra), 60) if ra and ra.isdigit() else 10
                     log(f"Overpass: {r.status_code} from {ep}, pausing {pause}s")
+                    status("map", "warn", f"{host} ist überlastet, warte {pause} s und frage den nächsten")
                     time.sleep(pause)
                 last_err = f"{ep}: HTTP {r.status_code}"
             if attempt + 1 < attempts:
                 time.sleep(15 * (attempt + 1))
+        status("map", "error", "alle Kartenserver überlastet oder nicht erreichbar")
         raise RuntimeError(f"All Overpass endpoints failed (last: {last_err})")
 
 
@@ -1523,9 +1539,16 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
     if place["mode"] == "radius":
         place = dict(place, radius=max(0.5, min(float(place["radius"]), 100.0)))
         progress("Ort suchen", 0, 1)
-        geo = osm.geocode(place["city"])
+        status("place", "busy", f"sucht {place['city']}")
+        try:
+            geo = osm.geocode(place["city"])
+        except requests.RequestException as ex:
+            status("place", "error", "Ortssuche nicht erreichbar. Internetverbindung prüfen.")
+            raise RuntimeError(f"Nominatim: {type(ex).__name__}") from ex
         if not geo:
+            status("place", "error", f"„{place['city']}“ nicht gefunden")
             raise LookupError(f"Stadt '{place['city']}' nicht gefunden.")
+        status("place", "ok", geo["display_name"].split(",")[0] + " gefunden")
         place.update(lat=geo["lat"], lon=geo["lon"])
         log(f"Ort: {geo['display_name']} ({geo['lat']:.4f}, {geo['lon']:.4f}), Radius {place['radius']:g} km")
     log(f"Suche: {profile.label}, {place_label(place)}")
@@ -1557,10 +1580,16 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
 
     # 2. Arbeitsagentur ads --------------------------------------------------------
     ba_client = ba.BAClient(cache, USER_AGENT, refresh=refresh, stop=stop)
+    if not use_ads:
+        status("ads", "ok", "ausgeschaltet (Einstellungen)")
     if use_ads:
         check_stop()
+        status("ads", "busy", "lädt Stellenanzeigen")
         try:
             items = fetch_ads(profile, place, ba_client, zeitarbeit)
+            status("ads", "ok" if ba_client.failures == 0 or items else "warn",
+                   f"{len(items)} passende Anzeigen" + (f", {ba_client.failures} Anfragen fehlgeschlagen"
+                                                       if ba_client.failures else ""))
             ad_emps = ads_to_employers(items, profile)
             n_before = len(emps)
             emps = merge_ads(emps, ad_emps)
@@ -1570,6 +1599,7 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
             raise
         except Exception as ex:  # the ads are a bonus; never lose the OSM results over them
             log(f"WARNING: Arbeitsagentur search failed ({type(ex).__name__}: {ex})")
+            status("ads", "error", "Jobsuche der Arbeitsagentur nicht erreichbar. Die Suche läuft ohne Anzeigen weiter.")
     if osm_failed:
         if not emps:
             raise RuntimeError("OpenStreetMap-Server überlastet")
@@ -1653,10 +1683,17 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
                 todo = todo[:max_sites]
             log(f"visiting {len(todo)} websites ({workers} in parallel, {SITE_MIN_INTERVAL}s between "
                 f"requests per host, robots.txt respected; websites read before are taken from memory) ...")
-            n = 0
+            n = bad = 0
+            status("web", "busy", f"liest {len(todo)} Websites")
             for e in run_pool(lambda emp: crawl_cached(emp, fetcher, profile, cache, refresh), todo,
                               "Websites lesen"):
                 n += 1
+                bad += any(x.startswith("website not reachable") for x in e.notes)
+                if n >= 8 and bad == n:
+                    status("web", "error", f"Keine der {n} Websites erreichbar. Internetverbindung prüfen.")
+                else:
+                    status("web", "warn" if bad > n / 2 and n >= 8 else "ok",
+                           f"{n - bad} von {n} gelesen" + (f", {bad} nicht erreichbar" if bad else ""))
                 log(f"  [{n}/{len(todo)}] {e.name[:50]:50} email={'yes' if e.email else '-':3} "
                     f"trains={e.evidence}")
                 if n % 25 == 0:
