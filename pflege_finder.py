@@ -543,10 +543,14 @@ ROLE_WORDS = [
 ]
 ROLE_PRIORITY = {r: i for i, (r, _) in enumerate(ROLE_WORDS)}
 NAME_TOKEN = r"[A-ZÄÖÜ][a-zäöüßéè]+(?:-[A-ZÄÖÜ][a-zäöüßéè]+)?"
+# names never span a line break: only spaces between the parts
 PERSON_RE = re.compile(
-    rf"\b(Frau|Herr|Herrn)\s+((?:(?:Dr|Prof)\.\s*(?:med\.\s*)?)?(?:{NAME_TOKEN}\s+){{0,2}}{NAME_TOKEN})")
+    rf"\b(Frau|Herr|Herrn)[ ]+((?:(?:Dr|Prof)\.[ ]*(?:med\.[ ]*)?)?(?:{NAME_TOKEN}[ ]+){{0,2}}{NAME_TOKEN})(?![\w-])")
 PLAIN_NAME_RE = re.compile(
-    rf"^\s*[:\-–]?\s*((?:(?:Dr|Prof)\.\s*)?{NAME_TOKEN}(?:\s+{NAME_TOKEN}){{1,2}})\b")
+    rf"^[ ]*[:\-–]?[ \n]*((?:(?:Dr|Prof)\.[ ]*)?{NAME_TOKEN}(?:[ ]+{NAME_TOKEN}){{1,2}})[ ]*(?:\n|$|,|\|)")
+# words ending like this are nouns/adjectives, not surnames
+NOT_NAME_SUFFIX = re.compile(r"(ung|heit|keit|ion|tät|schaft|nis|zeiten|ives|iches|liche|lichen|ische|isches|"
+                             r"üre|üren|menü|punkt|broschüren|nachweis|zentrum)$", re.I)
 NAME_STOP = {
     "Pflege", "Pflegedienst", "Team", "Ihre", "Ihr", "Bitte", "Telefon", "Tel", "Fax", "Mail",
     "Kontakt", "Leitung", "Ausbildung", "Bewerbung", "Bewerbungen", "Personal", "Und", "Der", "Die",
@@ -554,7 +558,26 @@ NAME_STOP = {
     "Klinik", "Klinikum", "Krankenhaus", "Station", "Abteilung", "Verwaltung", "Geschäftsführer",
     "Geschäftsführerin", "Mehr", "Hier", "Jetzt", "Stand", "Straße", "Str", "Postfach", "Sitz",
     "Registergericht", "Amtsgericht", "Vertreten", "Verantwortlich", "Datenschutz", "Impressum",
+    "Bei", "Fragen", "Deine", "Dein", "Euer", "Eure", "Ihnen", "Gerne", "Gern", "Öffnet", "Suche",
+    "Planung", "Fachbereich", "Bürozeiten", "Stationär", "Stationäre", "Ambulant", "Ambulante",
+    "Attraktives", "Gehalt", "Standort", "Info", "Infos", "Telefonisch", "Montag", "Freitag",
+    "Herzlich", "Willkommen", "Kontaktformular", "Nachricht", "Anfrage", "Online", "Mitarbeiter",
+    "Mitarbeiterin", "Leiter", "Leiterin", "Pflegedienstleitung", "Pflegedienstleiter", "Praxisanleiter",
+    "Praxisanleiterin", "Einrichtungsleitung", "Heimleitung", "Personalabteilung", "Ansprechpartner",
+    "Ansprechpartnerin", "Hospiz", "Stationäres", "Stellvertretung", "Stellv", "Wohnbereich", "Wohnbereichsleitung",
 }
+
+
+def plausible_name(person: str) -> bool:
+    words = [w for w in re.split(r"[ .]+", person) if w and w not in ("Dr", "Prof", "med", "Frau", "Herr")]
+    if not words or len(words) > 3:
+        return False
+    for w in words:
+        if w in NAME_STOP or any(part in NAME_STOP for part in w.split("-")):
+            return False
+        if len(w) > 3 and NOT_NAME_SUFFIX.search(w):
+            return False
+    return True
 
 
 def page_text(soup: BeautifulSoup) -> str:
@@ -653,17 +676,14 @@ def find_contacts(text: str) -> list[tuple[int, str]]:
             if pm and pm.start() < 120:
                 person = f"{pm.group(1).replace('Herrn', 'Herr')} {pm.group(2)}"
             else:
-                nm = PLAIN_NAME_RE.match(after.lstrip(" :\n–-"))
-                if nm and not (set(nm.group(1).replace(".", " ").split()) & NAME_STOP):
+                nm = PLAIN_NAME_RE.match(after)
+                if nm:
                     person = nm.group(1)
                 else:
                     pb = list(PERSON_RE.finditer(before))
                     if pb and len(before) - pb[-1].end() < 40:
                         person = f"{pb[-1].group(1).replace('Herrn', 'Herr')} {pb[-1].group(2)}"
-            if person:
-                words = person.replace(".", " ").split()
-                if set(words[-1:]) & NAME_STOP:
-                    continue
+            if person and plausible_name(person):
                 results.append((ROLE_PRIORITY[role], f"{person} ({role})"))
     return results
 
