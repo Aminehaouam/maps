@@ -12,13 +12,18 @@ around a German city, for Initiativbewerbungen.
    Informationen → Trotzdem ausführen** (the app is not code-signed).
 3. Enter a city and radius, click **Suche starten**.
 
-In the app you can filter the results (only with e-mail, only "bildet aus",
-only core matches, hide rows with a status), see where each e-mail, contact
-and Ausbildung mention was found, open those pages, copy the e-mail, and set
-**Mein Status** per employer; it is saved straight into the CSV. Results are
-saved in `Dokumente\PflegeFinder` (changeable) and the last file opens again
-on the next start. The .exe is rebuilt automatically by GitHub Actions on
-every change (`.github/workflows/build-windows.yml`).
+The app opens in its own window (Microsoft Edge app mode, built into
+Windows 10/11; without Edge it opens in the default browser) and ends when you
+close that window. You type the search as a sentence ("Ausbildungsbetriebe im
+Umkreis von 10 km um Göttingen"), watch the websites being read, then go
+through the list: filter (mit E-Mail, bilden aus, noch offen, mit Status),
+see each employer's e-mail, Ausbildung evidence and contact person with the
+page they come from, copy the e-mail or start a mail with the subject filled
+in, and set **Mein Stand** (Beworben, Antwort erhalten, Vorstellungsgespräch,
+Zusage, Absage, Nicht passend, or your own). It is saved straight into the
+CSV. Results go to `Dokumente\PflegeFinder` (changeable in Einstellungen);
+earlier searches are listed on the start screen. The .exe is rebuilt by GitHub
+Actions on every change (`.github/workflows/build-windows.yml`).
 
 ### Command line
 

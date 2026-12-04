@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PflegeFinder</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:ital,wght@0,400;0,600;0,700;1,400&family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,650;12..96,750&display=swap" rel="stylesheet">
+<style>
+:root {
+  --ink: #16233B;
+  --ink-2: #51627A;
+  --ink-3: #8A97A8;
+  --paper: #F6F9F8;
+  --surface: #FFFFFF;
+  --line: #DCE6E3;
+  --line-2: #EBF1EF;
+  --kasack: #17706B;
+  --kasack-deep: #0F5652;
+  --kasack-wash: #E2F1EE;
+  --s-beworben: #B87503;  --s-beworben-bg: #FCF1DC;
+  --s-antwort: #2F6FAE;   --s-antwort-bg: #E4EEF8;
+  --s-gespraech: #6B5CA5; --s-gespraech-bg: #EEEBF7;
+  --s-zusage: #2E7D3E;    --s-zusage-bg: #E3F2E6;
+  --s-absage: #A6402F;    --s-absage-bg: #F8E6E2;
+  --s-nein: #6C7684;      --s-nein-bg: #ECEFF2;
+  --body: "Instrument Sans", "Segoe UI", system-ui, sans-serif;
+  --display: "Bricolage Grotesque", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --r-s: 6px;
+  --r-m: 10px;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font: 15px/1.5 var(--body);
+  color: var(--ink);
+  background: var(--paper);
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  overflow: hidden;
+}
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--kasack); outline-offset: 2px; }
+a { color: var(--kasack-deep); }
+
+/* ---------- search sentence ---------- */
+.top {
+  display: flex; align-items: center; gap: 28px;
+  padding: 20px 28px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.brand {
+  font: 750 17px/1 var(--display);
+  color: var(--kasack);
+  display: flex; align-items: center; gap: 9px;
+  white-space: nowrap;
+}
+.brand svg { flex: none; }
+form.sentence {
+  flex: 1; display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px;
+  font: 500 24px/1.25 var(--display);
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+.sentence .muted { color: var(--ink-2); }
+.sentence input {
+  border: 0; border-bottom: 2px solid var(--kasack);
+  background: transparent;
+  font: 650 24px/1.2 var(--display);
+  color: var(--kasack-deep);
+  padding: 0 2px 2px;
+  border-radius: 0;
+}
+.sentence input:focus { outline: none; background: var(--kasack-wash); }
+.sentence input::placeholder { color: var(--ink-3); font-weight: 500; }
+#radius { width: 2.4em; text-align: center; }
+#city { width: 8em; }
+.sentence .btn { margin-left: 8px; }
+.btn {
+  border: 1px solid var(--line); background: var(--surface);
+  border-radius: var(--r-s); padding: 7px 13px; cursor: pointer;
+  font-size: 14px; line-height: 1.2; white-space: nowrap;
+}
+.btn:hover { border-color: var(--ink-3); }
+.btn.primary {
+  background: var(--kasack); border-color: var(--kasack); color: #fff; font-weight: 700;
+  padding: 10px 20px; font-size: 15px; align-self: center;
+}
+.btn.primary:hover { background: var(--kasack-deep); }
+.btn.quiet { border-color: transparent; background: transparent; color: var(--ink-2); }
+.btn.quiet:hover { background: var(--line-2); }
+.btn[disabled] { opacity: .5; cursor: default; }
+.icon-btn { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---------- progress / filters ---------- */
+.bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 10px 28px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  min-height: 54px;
+}
+.chip {
+  border: 1px solid transparent; background: transparent; border-radius: 999px;
+  padding: 5px 12px; cursor: pointer; color: var(--ink-2);
+  display: inline-flex; gap: 7px; align-items: baseline;
+}
+.chip b { font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+.chip:hover { background: var(--line-2); }
+.chip[aria-pressed="true"] { background: var(--ink); color: #fff; }
+.chip[aria-pressed="true"] b { color: #fff; }
+.bar .spacer { flex: 1; }
+.filter-input {
+  border: 1px solid var(--line); border-radius: var(--r-s); background: var(--surface);
+  padding: 6px 10px; width: 220px; font-size: 14px;
+}
+.progress { display: none; flex: 1; align-items: center; gap: 16px; }
+.running .progress { display: flex; }
+.running .filters { display: none; }
+.progress .track { flex: 1; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.progress .fill { height: 100%; width: 0; background: var(--kasack); transition: width .4s ease; }
+.progress .phase { min-width: 260px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.filters { display: flex; align-items: center; gap: 6px; flex: 1; }
+
+/* ---------- main ---------- */
+main { display: grid; grid-template-columns: minmax(360px, 44%) 1fr; min-height: 0; }
+.list { overflow-y: auto; border-right: 1px solid var(--line); background: var(--surface); }
+.row {
+  display: grid; grid-template-columns: 1fr auto; gap: 2px 12px;
+  padding: 11px 28px 11px 25px;
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--line-2);
+  cursor: pointer;
+}
+.row:hover { background: #F9FBFB; }
+.row[aria-selected="true"] { background: var(--kasack-wash); border-left-color: var(--kasack); }
+.row .name { font: 650 16px/1.3 var(--display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .meta { color: var(--ink-2); font-size: 13.5px; grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row .flags { grid-row: 1 / span 2; grid-column: 2; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; justify-content: center; }
+.tag { font-size: 12.5px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.tag.trains { background: var(--kasack-wash); color: var(--kasack-deep); font-weight: 700; }
+.row[aria-selected="true"] .tag.trains { background: #fff; }
+.nomail { color: var(--ink-3); font-size: 12.5px; }
+.status-beworben { background: var(--s-beworben-bg); color: var(--s-beworben); }
+.status-antwort { background: var(--s-antwort-bg); color: var(--s-antwort); }
+.status-gespraech { background: var(--s-gespraech-bg); color: var(--s-gespraech); }
+.status-zusage { background: var(--s-zusage-bg); color: var(--s-zusage); }
+.status-absage { background: var(--s-absage-bg); color: var(--s-absage); }
+.status-nein, .status-other { background: var(--s-nein-bg); color: var(--s-nein); }
+
+/* ---------- detail ---------- */
+.detail { overflow-y: auto; padding: 30px 40px 40px; }
+.detail h1 { font: 750 30px/1.15 var(--display); letter-spacing: -0.015em; margin: 0 0 6px; max-width: 26ch; }
+.detail .sub { color: var(--ink-2); margin: 0 0 24px; }
+.detail .sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
+.detail .sub .kind { background: var(--kasack-wash); color: var(--kasack-deep); font-weight: 600; padding: 2px 10px; border-radius: 999px; font-size: 14px; }
+.section { padding: 18px 0; border-top: 1px solid var(--line); max-width: 760px; }
+.section h2 { font: 700 14px/1.3 var(--body); color: var(--ink-2); margin: 0 0 8px; }
+.email { font: 650 21px/1.3 var(--display); word-break: break-all; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.source { font-size: 13px; color: var(--ink-3); margin-top: 6px; word-break: break-all; }
+.source a { color: var(--ink-2); }
+blockquote {
+  margin: 4px 0 0; padding: 10px 16px;
+  border-left: 3px solid var(--kasack);
+  background: var(--surface); border-radius: 0 var(--r-s) var(--r-s) 0;
+  font-style: italic; color: var(--ink); max-width: 70ch;
+}
+.empty-note { color: var(--ink-2); max-width: 60ch; }
+.statuses { display: flex; flex-wrap: wrap; gap: 8px; }
+.statuses button {
+  border: 1px solid var(--line); background: var(--surface); border-radius: 999px;
+  padding: 6px 14px; cursor: pointer; font-size: 14px;
+}
+.statuses button:hover { border-color: var(--ink-3); }
+.statuses button[aria-pressed="true"] { border-color: currentColor; font-weight: 700; }
+.statuses .own { border: 1px dashed var(--line); border-radius: 999px; padding: 6px 14px; width: 200px; font-size: 14px; background: var(--surface); }
+.notes { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: 14px; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 18px; margin: 0; font-size: 14px; }
+.facts dt { color: var(--ink-2); }
+.facts dd { margin: 0; word-break: break-word; }
+
+/* ---------- empty / welcome ---------- */
+.welcome { padding: 60px 40px; max-width: 640px; }
+.welcome h1 { font: 750 34px/1.15 var(--display); margin: 0 0 14px; letter-spacing: -0.015em; }
+.welcome p { color: var(--ink-2); font-size: 17px; margin: 0 0 12px; }
+.welcome .files { margin-top: 28px; }
+.welcome .files h2 { font: 700 14px/1.3 var(--body); color: var(--ink-2); margin: 0 0 8px; }
+.filelink { display: block; background: none; border: 0; padding: 6px 0; cursor: pointer; color: var(--kasack-deep); font-size: 16px; text-align: left; }
+.filelink:hover { text-decoration: underline; }
+.list .none { padding: 40px 28px; color: var(--ink-2); }
+
+/* ---------- drawer / toast ---------- */
+dialog {
+  border: 1px solid var(--line); border-radius: var(--r-m); padding: 0; width: min(620px, 92vw);
+  color: var(--ink); box-shadow: 0 24px 60px -20px rgba(22, 35, 59, .35);
+}
+dialog::backdrop { background: rgba(22, 35, 59, .28); }
+dialog .dhead { display: flex; align-items: center; justify-content: space-between; padding: 18px 22px 0; }
+dialog h2 { font: 700 20px/1.2 var(--display); margin: 0; }
+dialog .dbody { padding: 14px 22px 22px; }
+.opt { display: flex; gap: 12px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line-2); }
+.opt input[type=checkbox] { width: 18px; height: 18px; margin-top: 3px; accent-color: var(--kasack); }
+.opt small { display: block; color: var(--ink-2); font-size: 13.5px; }
+.folder { display: flex; gap: 8px; align-items: center; padding: 14px 0 4px; }
+.folder code { flex: 1; background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-s); padding: 6px 10px; font: 13px/1.4 Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+pre.log { background: var(--paper); border: 1px solid var(--line); border-radius: var(--r-s); padding: 12px; height: 340px; overflow: auto; font: 12.5px/1.45 Consolas, monospace; margin: 0; white-space: pre-wrap; }
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px);
+  background: var(--ink); color: #fff; padding: 10px 18px; border-radius: var(--r-s);
+  opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; max-width: 80vw;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.err { background: var(--s-absage); }
+.banner { margin: 0; padding: 10px 28px; background: var(--s-absage-bg); color: var(--s-absage); border-bottom: 1px solid var(--line); display: none; }
+.banner.show { display: block; }
+
+body.empty main { grid-template-columns: 1fr; }
+body.empty .list, body.empty .filters { display: none; }
+.live { padding: 48px 40px; max-width: 760px; }
+.live h1 { font: 750 30px/1.15 var(--display); margin: 0 0 6px; letter-spacing: -0.015em; }
+.live > p { color: var(--ink-2); margin: 0 0 26px; }
+.live ol { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.live li { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; border-bottom: 1px solid var(--line-2); }
+.live li .n { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live li .r { color: var(--ink-3); font-size: 14px; white-space: nowrap; }
+.live li .r.hit { color: var(--kasack-deep); font-weight: 600; }
+
+@media (max-width: 900px) {
+  body { overflow: auto; grid-template-rows: auto auto auto; }
+  main { grid-template-columns: 1fr; }
+  .list { max-height: 50vh; border-right: 0; border-bottom: 1px solid var(--line); }
+  .top { flex-direction: column; align-items: flex-start; gap: 12px; }
+  form.sentence, .sentence input { font-size: 21px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand" aria-label="PflegeFinder">
+    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
+      <circle cx="9.5" cy="9.5" r="7" fill="none" stroke="currentColor" stroke-width="2.4"/>
+      <path d="M9.5 6v7M6 9.5h7" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+      <path d="M14.6 14.6l5 5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
+    </svg>
+    PflegeFinder
+  </div>
+  <form class="sentence" id="searchForm" autocomplete="off">
+    <span class="muted">Ausbildungsbetriebe im Umkreis von</span>
+    <input id="radius" inputmode="decimal" aria-label="Radius in Kilometern" value="10">
+    <span class="muted">km um</span>
+    <input id="city" placeholder="Stadt" aria-label="Stadt" required>
+    <button class="btn primary" id="searchBtn" type="submit">Suchen</button>
+    <button class="btn" id="stopBtn" type="button" hidden>Suche stoppen</button>
+  </form>
+  <button class="btn quiet icon-btn" id="settingsBtn" type="button" aria-label="Einstellungen">
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+    Einstellungen
+  </button>
+</header>
+
+<div>
+  <p class="banner" id="banner" role="alert"></p>
+  <div class="bar" id="bar">
+    <div class="progress" aria-live="polite">
+      <span class="phase" id="phase">Suche läuft</span>
+      <div class="track"><div class="fill" id="fill"></div></div>
+      <button class="btn quiet" type="button" id="logBtn2">Protokoll</button>
+    </div>
+    <div class="filters" id="filters" role="group" aria-label="Liste filtern">
+      <button class="chip" data-f="all" aria-pressed="true">Alle <b id="c-all">0</b></button>
+      <button class="chip" data-f="mail" aria-pressed="false">Mit E-Mail <b id="c-mail">0</b></button>
+      <button class="chip" data-f="trains" aria-pressed="false">Bilden aus <b id="c-trains">0</b></button>
+      <button class="chip" data-f="open" aria-pressed="false">Noch offen <b id="c-open">0</b></button>
+      <button class="chip" data-f="done" aria-pressed="false">Mit Status <b id="c-done">0</b></button>
+      <span class="spacer"></span>
+      <input class="filter-input" id="q" type="search" placeholder="In der Liste suchen" aria-label="In der Liste suchen">
+    </div>
+  </div>
+</div>
+
+<main>
+  <section class="list" id="list" role="listbox" aria-label="Einrichtungen" tabindex="0"></section>
+  <section class="detail" id="detail" aria-live="polite"></section>
+</main>
+
+<dialog id="settings">
+  <div class="dhead"><h2>Einstellungen</h2><button class="btn quiet" data-close>Schließen</button></div>
+  <div class="dbody">
+    <label class="opt"><input type="checkbox" id="optBroad">
+      <span>Breite Suche<small>Auch Kliniken, Rehakliniken, Hospize, Tagespflege und Pflege-WGs, nicht nur Krankenhäuser, Pflegeheime und Pflegedienste.</small></span></label>
+    <label class="opt"><input type="checkbox" id="optFind">
+      <span>Fehlende Websites suchen<small>Für Einrichtungen ohne Website in OpenStreetMap. Eine Website zählt nur, wenn dort Adresse oder Telefonnummer der Einrichtung steht.</small></span></label>
+    <div class="folder"><code id="folder"></code><button class="btn" id="pickFolder">Ordner wählen</button><button class="btn" id="openFolder">Öffnen</button></div>
+    <div class="actions" style="margin-top:18px">
+      <button class="btn" id="openExcel">Aktuelle Liste in Excel öffnen</button>
+      <button class="btn" id="logBtn">Protokoll anzeigen</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="logDlg">
+  <div class="dhead"><h2>Protokoll</h2><button class="btn quiet" data-close>Schließen</button></div>
+  <div class="dbody"><pre class="log" id="log"></pre></div>
+</dialog>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+"use strict";
+const TOKEN = "__TOKEN__";
+const $ = (s) => document.querySelector(s);
+const STATUSES = [
+  ["", "Noch offen", ""],
+  ["beworben", "Beworben", "beworben"],
+  ["Antwort erhalten", "Antwort erhalten", "antwort"],
+  ["Vorstellungsgespräch", "Vorstellungsgespräch", "gespraech"],
+  ["Zusage", "Zusage", "zusage"],
+  ["Absage", "Absage", "absage"],
+  ["nicht passend", "Nicht passend", "nein"],
+];
+let rows = [], file = "", filter = "all", selected = -1, running = false, settings = {};
+
+async function api(path, body) {
+  const opt = { headers: { "X-Token": TOKEN } };
+  if (body !== undefined) { opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Fehler ${r.status}`);
+  return j;
+}
+function toast(msg, err = false) {
+  const t = $("#toast"); t.textContent = msg; t.className = "toast show" + (err ? " err" : "");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = "toast", err ? 6000 : 2400);
+}
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function statusClass(s) {
+  if (!s) return "";
+  const hit = STATUSES.find((x) => x[0].toLowerCase() === s.toLowerCase());
+  return "status-" + (hit ? hit[2] : "other");
+}
+function town(r) { const m = (r.address || "").match(/\d{5}\s+(.+)$/); return m ? m[1] : ""; }
+function noteDe(n) {
+  n = n.trim();
+  const rules = [
+    [/^(\d+) pages checked$/, (m) => `${m[1]} Seiten der Website gelesen`],
+    [/^same email as: (.+)$/, (m) => `Gleiche E-Mail wie ${m[1]}. Nur einmal bewerben.`],
+    [/^website redirects to (.+)$/, (m) => `Website leitet weiter zu ${m[1]}. Bitte prüfen, ob das noch dieselbe Einrichtung ist.`],
+    [/^merged \d+ OSM objects$/, () => null],
+    [/^no website in OSM$/, () => "Keine Website in OpenStreetMap"],
+    [/^no website found.*$/, () => "Keine Website gefunden"],
+    [/^robots\.txt disallows crawling$/, () => "Die Website erlaubt kein automatisches Lesen"],
+    [/^website not reachable.*$/, () => "Website nicht erreichbar"],
+    [/^OSM website is the (.+) umbrella homepage.*$/, (m) => `In OpenStreetMap steht nur die Seite des Dachverbands (${m[1]})`],
+    [/^not in latest run$/, () => "Bei der letzten Suche nicht mehr gefunden"],
+    [/^(crawl )?error: .*$/, () => "Fehler beim Lesen der Website"],
+  ];
+  for (const [re, f] of rules) { const m = n.match(re); if (m) return f(m); }
+  return n;
+}
+
+/* ---------- list ---------- */
+function visible() {
+  const q = $("#q").value.trim().toLowerCase();
+  return rows.map((r, i) => [r, i]).filter(([r]) => {
+    if (filter === "mail" && !r.email) return false;
+    if (filter === "trains" && r.trains !== "yes") return false;
+    if (filter === "open" && r.status) return false;
+    if (filter === "done" && !r.status) return false;
+    if (q && !Object.values(r).join(" ").toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+function counts() {
+  $("#c-all").textContent = rows.length;
+  $("#c-mail").textContent = rows.filter((r) => r.email).length;
+  $("#c-trains").textContent = rows.filter((r) => r.trains === "yes").length;
+  $("#c-open").textContent = rows.filter((r) => !r.status).length;
+  $("#c-done").textContent = rows.filter((r) => r.status).length;
+}
+function renderList() {
+  counts();
+  const list = $("#list"), vis = visible();
+  if (!rows.length) { list.innerHTML = ""; return; }
+  if (!vis.length) { list.innerHTML = `<p class="none">Keine Einrichtung passt zu diesem Filter.</p>`; return; }
+  list.innerHTML = vis.map(([r, i]) => `
+    <div class="row" role="option" data-i="${i}" aria-selected="${i === selected}">
+      <div class="name">${esc(r.name)}</div>
+      <div class="flags">
+        ${r.trains === "yes" ? `<span class="tag trains">bildet aus</span>` : ""}
+        ${r.status ? `<span class="tag ${statusClass(r.status)}">${esc(r.status)}</span>` : (r.email ? "" : `<span class="nomail">keine E-Mail</span>`)}
+      </div>
+      <div class="meta">${esc(r.type)}${town(r) ? " in " + esc(town(r)) : ""}</div>
+    </div>`).join("");
+}
+function select(i, scroll) {
+  selected = i;
+  document.querySelectorAll(".row").forEach((el) => el.setAttribute("aria-selected", +el.dataset.i === i));
+  if (scroll) document.querySelector(`.row[data-i="${i}"]`)?.scrollIntoView({ block: "nearest" });
+  renderDetail();
+}
+
+/* ---------- detail ---------- */
+function link(url, text) { return url ? `<a href="#" data-url="${esc(url)}">${esc(text || url)}</a>` : ""; }
+function liveView(s) {
+  const done = [];
+  for (const l of s.logs) {
+    const m = l.match(/\[(\d+)\/(\d+)\]\s+(.+?)\s+email=(\S+)\s+trains=(\S+)/);
+    if (m) done.push({ name: m[3], mail: m[4] === "yes", trains: m[5] === "yes" });
+  }
+  const recent = done.slice(-12).reverse();
+  const found = done.filter((x) => x.mail).length, trains = done.filter((x) => x.trains).length;
+  return `<div class="live">
+    <h1>Suche in ${esc(settings.city || "")}</h1>
+    <p>${done.length ? `${done.length} Websites gelesen, ${found} mit E-Mail, ${trains} bilden nachweislich aus.` : "Einrichtungen in OpenStreetMap werden gesucht. Danach liest PflegeFinder ihre Websites."}</p>
+    ${recent.length ? `<ol>${recent.map((x) => `<li><span class="n">${esc(x.name)}</span><span class="r ${x.mail || x.trains ? "hit" : ""}">${[x.mail ? "E-Mail gefunden" : "", x.trains ? "bildet aus" : ""].filter(Boolean).join(", ") || "nichts gefunden"}</span></li>`).join("")}</ol>` : ""}
+  </div>`;
+}
+function renderDetail() {
+  const d = $("#detail"), r = rows[selected];
+  document.body.classList.toggle("empty", !rows.length);
+  if (!r && running && !rows.length) { d.innerHTML = liveView(window.lastState || { logs: [] }); return; }
+  if (!r) { d.innerHTML = rows.length ? `<p class="empty-note" style="padding-top:8px">Wähle links eine Einrichtung aus.</p>` : welcome(); return; }
+  const notes = (r.notes || "").split(";").map(noteDe).filter(Boolean);
+  const other = (r.other_emails || "").split(/\s+/).filter(Boolean);
+  const subj = encodeURIComponent("Bewerbung um einen Ausbildungsplatz zum Pflegefachmann (m/w/d)");
+  d.innerHTML = `
+    <h1>${esc(r.name)}</h1>
+    <p class="sub"><span class="kind">${esc(r.type)}</span>${r.address ? `<span>${esc(r.address)}</span>` : ""}${r.phone ? `<span>Tel. ${esc(r.phone)}</span>` : ""}</p>
+
+    <div class="section">
+      <h2>E-Mail</h2>
+      ${r.email ? `
+        <div class="email">${esc(r.email)}</div>
+        <div class="actions">
+          <button class="btn" data-copy="${esc(r.email)}">E-Mail kopieren</button>
+          <button class="btn" data-url="mailto:${esc(r.email)}?subject=${subj}">Mail schreiben</button>
+          ${r.website ? `<button class="btn" data-url="${esc(r.website)}">Website öffnen</button>` : ""}
+          <button class="btn" data-url="https://www.openstreetmap.org/?mlat=${esc(r.lat)}&mlon=${esc(r.lon)}#map=17/${esc(r.lat)}/${esc(r.lon)}">Auf der Karte</button>
+        </div>
+        <div class="source">Gefunden auf ${link(r.email_source)}</div>
+        ${other.length ? `<div class="source">Weitere Adressen auf der Website: ${other.map(esc).join(", ")}</div>` : ""}`
+      : `<p class="empty-note">${r.website ? "Auf der Website steht keine E-Mail-Adresse, die gelesen werden konnte. Oft gibt es dort ein Bewerbungsformular." : "Für diese Einrichtung ist keine Website bekannt. Suche sie im Internet oder ruf an."}</p>
+         <div class="actions">${r.website ? `<button class="btn" data-url="${esc(r.website)}">Website öffnen</button>` : ""}
+           <button class="btn" data-url="https://www.openstreetmap.org/?mlat=${esc(r.lat)}&mlon=${esc(r.lon)}#map=17/${esc(r.lat)}/${esc(r.lon)}">Auf der Karte</button></div>
+         ${r.osm_email ? `<div class="source">In OpenStreetMap eingetragen (nicht von der Website): ${esc(r.osm_email)}</div>` : ""}`}
+    </div>
+
+    <div class="section">
+      <h2>Ausbildung</h2>
+      ${r.trains === "yes"
+        ? `<blockquote>…${esc(r.trains_evidence)}…</blockquote><div class="source">Gefunden auf ${link(r.trains_source)}</div>`
+        : `<p class="empty-note">Auf der Website wurde nichts zur Ausbildung Pflegefachmann/-frau gefunden. Das heißt nicht, dass hier nicht ausgebildet wird. Eine Initiativbewerbung kann trotzdem passen.</p>`}
+    </div>
+
+    <div class="section">
+      <h2>Ansprechperson</h2>
+      ${r.contact ? `<div>${esc(r.contact)}</div><div class="source">Gefunden auf ${link(r.contact_source)}. Bitte vor der Anrede auf der Seite prüfen.</div>`
+                  : `<p class="empty-note">Kein Name gefunden. Anrede: „Sehr geehrte Damen und Herren“.</p>`}
+    </div>
+
+    <div class="section">
+      <h2>Mein Stand</h2>
+      <div class="statuses" role="group" aria-label="Status">
+        ${STATUSES.map(([v, label, cls]) => `<button data-status="${esc(v)}" class="${cls ? "status-" + cls : ""}" aria-pressed="${(r.status || "") === v}">${label}</button>`).join("")}
+        <input class="own" id="ownStatus" placeholder="Eigener Status, Enter" value="${STATUSES.some((s) => s[0] === (r.status || "")) ? "" : esc(r.status)}">
+      </div>
+    </div>
+
+    ${notes.length ? `<div class="section"><h2>Hinweise</h2><ul class="notes">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
+
+    <div class="section">
+      <h2>Herkunft</h2>
+      <dl class="facts">
+        <dt>Gefunden über</dt><dd>${esc((r.match || "").replace(/core: /g, "Kernsuche: ").replace(/broad: /g, "Breite Suche: "))}</dd>
+        ${r.website ? `<dt>Website</dt><dd>${link(r.website)} <span style="color:var(--ink-3)">(${esc((r.website_source || "").replace("OSM", "OpenStreetMap"))})</span></dd>` : ""}
+      </dl>
+    </div>`;
+}
+function welcome() {
+  const files = (window.lastState?.files || []).slice(0, 8);
+  return `<div class="welcome">
+    <h1>Wo möchtest du deine Ausbildung machen?</h1>
+    <p>Gib oben eine Stadt und einen Umkreis ein. PflegeFinder sucht Krankenhäuser, Pflegeheime und Pflegedienste in OpenStreetMap und liest ihre Websites: Bewerbungs-E-Mail, Ansprechperson und ob sie Pflegefachleute ausbilden.</p>
+    <p>Jede Angabe kommt mit der Seite, auf der sie steht. E-Mail-Adressen werden nie geraten.</p>
+    ${files.length ? `<div class="files"><h2>Frühere Suchen</h2>${files.map((f) => `<button class="filelink" data-file="${esc(f.path)}">${esc(f.name.replace(/_/g, ", ").replace(/km$/, " km"))}</button>`).join("")}</div>` : ""}
+  </div>`;
+}
+
+/* ---------- data ---------- */
+async function loadFile(path, keepSel) {
+  try {
+    const j = await api("/api/results?file=" + encodeURIComponent(path));
+    const prevName = rows[selected]?.name;
+    rows = j.rows; file = j.file;
+    selected = keepSel && prevName ? rows.findIndex((r) => r.name === prevName) : (rows.length ? 0 : -1);
+    renderList(); renderDetail();
+  } catch (e) { toast(e.message, true); }
+}
+async function setStatus(status) {
+  const r = rows[selected]; if (!r) return;
+  try {
+    await api("/api/status", { file, osm_ids: r.osm_ids, name: r.name, status });
+    r.status = status; renderList(); renderDetail();
+    toast(status ? `Status gespeichert: ${status}` : "Status entfernt");
+  } catch (e) { toast(e.message, true); }
+}
+
+/* ---------- polling ---------- */
+let wasRunning = false;
+async function poll() {
+  try {
+    const s = await api("/api/state"); window.lastState = s; settings = s.settings;
+    running = s.running;
+    document.body.classList.toggle("running", running);
+    $("#searchBtn").hidden = running; $("#stopBtn").hidden = !running;
+    $("#city").disabled = $("#radius").disabled = running;
+    if (running) {
+      const pct = s.total ? Math.round(100 * s.done / s.total) : 0;
+      $("#fill").style.width = pct + "%";
+      $("#phase").textContent = s.total > 1 ? `${s.phase}: ${s.done} von ${s.total}` : `${s.phase} …`;
+    }
+    $("#log").textContent = s.logs.join("\n");
+    if (wasRunning && !running) {
+      if (s.finished_file) { await loadFile(s.finished_file); toast(`Fertig: ${rows.length} Einrichtungen gefunden`); }
+      if (s.error) showBanner(s.error);
+    }
+    wasRunning = running;
+    if (!rows.length && selected < 0) renderDetail();
+  } catch (e) { /* app is closing */ }
+  setTimeout(poll, running ? 700 : 4000);
+}
+function showBanner(msg) { const b = $("#banner"); b.textContent = msg; b.classList.add("show"); }
+
+/* ---------- events ---------- */
+$("#searchForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("#banner").classList.remove("show");
+  try {
+    await api("/api/search", { city: $("#city").value, radius: $("#radius").value, broad: settings.broad, find_websites: settings.find_websites });
+    wasRunning = true; running = true; document.body.classList.add("running");
+    $("#phase").textContent = "Ort suchen …"; $("#fill").style.width = "0";
+    $("#searchBtn").hidden = true; $("#stopBtn").hidden = false;
+    setTimeout(poll, 300);
+  } catch (err) { toast(err.message, true); }
+});
+$("#stopBtn").addEventListener("click", async () => { await api("/api/stop", {}); $("#phase").textContent = "Wird gestoppt …"; });
+$("#filters").addEventListener("click", (e) => {
+  const b = e.target.closest(".chip"); if (!b) return;
+  filter = b.dataset.f;
+  document.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", c === b));
+  renderList();
+});
+$("#q").addEventListener("input", renderList);
+$("#list").addEventListener("click", (e) => { const r = e.target.closest(".row"); if (r) select(+r.dataset.i); });
+$("#list").addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  e.preventDefault();
+  const vis = visible().map(([, i]) => i), pos = vis.indexOf(selected);
+  const next = vis[Math.max(0, Math.min(vis.length - 1, pos + (e.key === "ArrowDown" ? 1 : -1)))];
+  if (next !== undefined) select(next, true);
+});
+document.addEventListener("click", async (e) => {
+  const u = e.target.closest("[data-url]");
+  if (u) { e.preventDefault(); api("/api/open", { kind: "url", value: u.dataset.url }).catch((x) => toast(x.message, true)); return; }
+  const c = e.target.closest("[data-copy]");
+  if (c) { await navigator.clipboard.writeText(c.dataset.copy).catch(() => {}); toast("E-Mail kopiert"); return; }
+  const s = e.target.closest("[data-status]");
+  if (s) { setStatus(s.dataset.status); return; }
+  const f = e.target.closest("[data-file]");
+  if (f) { loadFile(f.dataset.file); return; }
+  if (e.target.closest("[data-close]")) e.target.closest("dialog").close();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.target.id === "ownStatus" && e.key === "Enter") setStatus(e.target.value.trim());
+});
+$("#settingsBtn").addEventListener("click", () => {
+  $("#optBroad").checked = !!settings.broad; $("#optFind").checked = !!settings.find_websites;
+  $("#folder").textContent = settings.folder || ""; $("#folder").title = settings.folder || "";
+  $("#settings").showModal();
+});
+$("#optBroad").addEventListener("change", async (e) => { settings = (await api("/api/settings", { broad: e.target.checked })).settings; });
+$("#optFind").addEventListener("change", async (e) => { settings = (await api("/api/settings", { find_websites: e.target.checked })).settings; });
+$("#pickFolder").addEventListener("click", async () => {
+  const j = await api("/api/pickfolder", {});
+  if (j.folder) { settings.folder = j.folder; $("#folder").textContent = j.folder; toast("Ordner geändert"); }
+});
+$("#openFolder").addEventListener("click", () => api("/api/open", { kind: "folder" }));
+$("#openExcel").addEventListener("click", () => file ? api("/api/open", { kind: "file", value: file }).catch((x) => toast(x.message, true)) : toast("Noch keine Liste geladen.", true));
+const showLog = () => { $("#settings").close(); $("#logDlg").showModal(); const l = $("#log"); l.scrollTop = l.scrollHeight; };
+$("#logBtn").addEventListener("click", showLog);
+$("#logBtn2").addEventListener("click", showLog);
+
+/* ---------- start ---------- */
+(async () => {
+  const s = await api("/api/state"); window.lastState = s; settings = s.settings;
+  $("#city").value = settings.city || ""; $("#radius").value = settings.radius || 10;
+  if (settings.last_file && s.files.some((f) => f.path === settings.last_file)) await loadFile(settings.last_file);
+  else renderDetail();
+  if (!settings.city) $("#city").focus();
+  poll();
+  setInterval(() => api("/api/ping", {}).catch(() => {}), 20000);
+})();
+</script>
+</body>
+</html>

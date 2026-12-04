@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-PflegeFinder - desktop app (tkinter) around pflege_finder.py.
+PflegeFinder - desktop app around pflege_finder.py.
 
-Search employers for an Ausbildung als Pflegefachmann/-frau, look through the
-results, open sources, copy e-mails and keep your own status per employer.
-Packaged for Windows as PflegeFinder.exe (see .github/workflows).
+The interface is an HTML page (ui.html) served from 127.0.0.1 and shown in its
+own window via Microsoft Edge's app mode (present on every Windows 10/11 PC);
+if Edge is missing it opens in the default browser. The app ends when the
+window is closed. Packaged for Windows as PflegeFinder.exe (see
+.github/workflows/build-windows.yml).
 """
 from __future__ import annotations
 
@@ -12,38 +14,29 @@ import csv
 import json
 import os
 import queue
+import secrets
+import shutil
 import subprocess
 import sys
 import threading
 import time
-import tkinter as tk
 import webbrowser
+from concurrent.futures import Future
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from urllib.parse import parse_qs, urlparse
 
 import pflege_finder as pf
 
 APP_NAME = "PflegeFinder"
-STATUS_CHOICES = ["", "beworben", "Antwort erhalten", "Vorstellungsgespräch", "Zusage",
-                  "Absage", "später", "nicht passend"]
-
-COLUMNS = [  # (csv field, heading, width)
-    ("name", "Name", 220),
-    ("type", "Art", 130),
-    ("address", "Adresse", 190),
-    ("email", "E-Mail", 210),
-    ("contact", "Ansprechpartner", 180),
-    ("trains", "Bildet aus", 70),
-    ("status", "Status", 120),
-]
-TRAINS_DE = {"yes": "ja", "unknown": "?"}
+RES_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 
 
-def settings_path() -> Path:
+def app_dir() -> Path:
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".config")
     p = Path(base) / APP_NAME
     p.mkdir(parents=True, exist_ok=True)
-    return p / "settings.json"
+    return p
 
 
 def default_folder() -> Path:
@@ -53,7 +46,7 @@ def default_folder() -> Path:
 
 def open_path(path: Path) -> None:
     if sys.platform.startswith("win"):
-        os.startfile(str(path))  # noqa: S606 - opens the user's own file
+        os.startfile(str(path))  # noqa: S606 - the user's own file or folder
     elif sys.platform == "darwin":
         subprocess.Popen(["open", str(path)])
     else:
@@ -68,8 +61,7 @@ def read_csv(path: Path) -> tuple[list[dict], str]:
             delim = csv.Sniffer().sniff(sample, delimiters=",;\t").delimiter
         except csv.Error:
             delim = ";"
-        rows = list(csv.DictReader(f, delimiter=delim))
-    return rows, delim
+        return list(csv.DictReader(f, delimiter=delim)), delim
 
 
 def write_rows(path: Path, rows: list[dict], delim: str) -> None:
@@ -82,440 +74,319 @@ def write_rows(path: Path, rows: list[dict], delim: str) -> None:
     os.replace(tmp, path)
 
 
-class App(tk.Tk):
+# --------------------------------------------------------------------------
+# application state (shared between the HTTP handler and the search thread)
+# --------------------------------------------------------------------------
+
+class State:
     def __init__(self):
-        super().__init__()
-        self.title(f"{APP_NAME} – Ausbildung Pflegefachmann/-frau")
-        self.geometry("1200x760")
-        self.minsize(1000, 640)
-        self.q: queue.Queue = queue.Queue()
-        self.worker: threading.Thread | None = None
-        self.stop_event = threading.Event()
-        self.rows: list[dict] = []
-        self.delim = ";"
-        self.csv_path: Path | None = None
-        self.sort_col, self.sort_rev = None, False
-        self.settings = self._load_settings()
-
-        self._build_ui()
-        pf.LOG_HOOK = lambda m: self.q.put(("log", m))
-        pf.PROGRESS_HOOK = lambda ph, d, t: self.q.put(("progress", (ph, d, t)))
-        self.after(100, self._poll)
-        last = self.settings.get("last_file")
-        if last and Path(last).exists():
-            self.load_csv(Path(last))
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-
-    # ------------------------------------------------------------------ settings
-    def _load_settings(self) -> dict:
+        self.lock = threading.Lock()
+        self.settings_file = app_dir() / "settings.json"
         try:
-            return json.loads(settings_path().read_text(encoding="utf-8"))
+            self.settings = json.loads(self.settings_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return {}
+            self.settings = {}
+        self.settings.setdefault("folder", str(default_folder()))
+        self.settings.setdefault("broad", True)
+        self.settings.setdefault("find_websites", True)
+        self.settings.setdefault("radius", 10)
+        self.settings.setdefault("city", "")
+        self.running = False
+        self.phase, self.done, self.total = "", 0, 0
+        self.logs: list[str] = []
+        self.error = ""
+        self.finished_file = ""
+        self.stop = threading.Event()
+        self.last_ping = time.time()
+        self.main_calls: queue.Queue = queue.Queue()   # work that must run on the main thread
 
-    def _save_settings(self) -> None:
-        self.settings.update({
-            "city": self.city_var.get(), "radius": self.radius_var.get(),
-            "folder": self.folder_var.get(), "broad": self.broad_var.get(),
-            "find_websites": self.find_var.get(),
-            "last_file": str(self.csv_path) if self.csv_path else "",
-        })
+    def save_settings(self):
         try:
-            settings_path().write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
+            self.settings_file.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
         except OSError:
             pass
 
-    # ------------------------------------------------------------------ UI
-    def _build_ui(self):
-        style = ttk.Style(self)
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
-        elif "clam" in style.theme_names():
-            style.theme_use("clam")
-        style.configure("Accent.TButton", font=("Segoe UI", 10, "bold"))
-        style.configure("Treeview", rowheight=24)
+    def folder(self) -> Path:
+        return Path(self.settings.get("folder") or default_folder())
 
-        # --- search bar -------------------------------------------------------
-        top = ttk.LabelFrame(self, text="Suche", padding=8)
-        top.pack(fill="x", padx=10, pady=(10, 4))
-        row1 = ttk.Frame(top)
-        row1.pack(fill="x")
-        ttk.Label(row1, text="Stadt:").pack(side="left")
-        self.city_var = tk.StringVar(value=self.settings.get("city", ""))
-        city = ttk.Entry(row1, textvariable=self.city_var, width=26)
-        city.pack(side="left", padx=(4, 14))
-        city.bind("<Return>", lambda e: self.start_search())
-        city.focus_set()
-        ttk.Label(row1, text="Radius (km):").pack(side="left")
-        self.radius_var = tk.StringVar(value=str(self.settings.get("radius", "10")))
-        ttk.Spinbox(row1, from_=1, to=100, increment=5, textvariable=self.radius_var, width=5)\
-            .pack(side="left", padx=(4, 14))
-        self.start_btn = ttk.Button(row1, text="▶  Suche starten", style="Accent.TButton",
-                                    command=self.start_search)
-        self.start_btn.pack(side="left")
-        self.stop_btn = ttk.Button(row1, text="■  Stopp", command=self.stop_search, state="disabled")
-        self.stop_btn.pack(side="left", padx=(6, 0))
-        ttk.Button(row1, text="Gespeichertes Ergebnis öffnen …", command=self.open_csv_dialog)\
-            .pack(side="right")
-
-        row2 = ttk.Frame(top)
-        row2.pack(fill="x", pady=(8, 0))
-        self.broad_var = tk.BooleanVar(value=self.settings.get("broad", True))
-        ttk.Checkbutton(row2, text="Breite Suche (auch Kliniken, Reha, Hospiz, Tagespflege)",
-                        variable=self.broad_var).pack(side="left")
-        self.find_var = tk.BooleanVar(value=self.settings.get("find_websites", True))
-        ttk.Checkbutton(row2, text="Fehlende Websites suchen", variable=self.find_var)\
-            .pack(side="left", padx=(14, 0))
-        ttk.Button(row2, text="Ändern …", command=self.pick_folder).pack(side="right")
-        self.folder_var = tk.StringVar(value=self.settings.get("folder", str(default_folder())))
-        ttk.Entry(row2, textvariable=self.folder_var, width=34).pack(side="right", padx=4)
-        ttk.Label(row2, text="Speichern in:").pack(side="right")
-
-        # --- progress --------------------------------------------------------------
-        prog = ttk.Frame(self)
-        prog.pack(fill="x", padx=10)
-        self.phase_var = tk.StringVar(value="Bereit.")
-        ttk.Label(prog, textvariable=self.phase_var).pack(side="left")
-        self.pbar = ttk.Progressbar(prog, mode="determinate", length=320)
-        self.pbar.pack(side="right")
-
-        # --- tabs: results / log ----------------------------------------------------
-        nb = ttk.Notebook(self)
-        nb.pack(fill="both", expand=True, padx=10, pady=6)
-        res = ttk.Frame(nb, padding=4)
-        logf = ttk.Frame(nb, padding=4)
-        nb.add(res, text="Ergebnisse")
-        nb.add(logf, text="Protokoll")
-        self.nb = nb
-
-        # filters
-        flt = ttk.Frame(res)
-        flt.pack(fill="x", pady=(0, 4))
-        ttk.Label(flt, text="Filter:").pack(side="left")
-        self.filter_var = tk.StringVar()
-        self.filter_var.trace_add("write", lambda *a: self.refresh_table())
-        ttk.Entry(flt, textvariable=self.filter_var, width=28).pack(side="left", padx=(4, 12))
-        self.only_mail = tk.BooleanVar(value=False)
-        self.only_trains = tk.BooleanVar(value=False)
-        self.only_core = tk.BooleanVar(value=False)
-        self.hide_done = tk.BooleanVar(value=False)
-        for text, var in (("nur mit E-Mail", self.only_mail), ("nur „bildet aus“", self.only_trains),
-                          ("nur Kern-Treffer", self.only_core), ("Status gesetzte ausblenden", self.hide_done)):
-            ttk.Checkbutton(flt, text=text, variable=var, command=self.refresh_table).pack(side="left", padx=4)
-        self.count_var = tk.StringVar()
-        ttk.Label(flt, textvariable=self.count_var).pack(side="right")
-
-        # table
-        pan = ttk.PanedWindow(res, orient="vertical")
-        pan.pack(fill="both", expand=True)
-        tf = ttk.Frame(pan)
-        self.tree = ttk.Treeview(tf, columns=[c[0] for c in COLUMNS], show="headings", selectmode="browse")
-        for key, head, width in COLUMNS:
-            self.tree.heading(key, text=head, command=lambda k=key: self.sort_by(k))
-            self.tree.column(key, width=width, anchor="w", stretch=True)
-        self.tree.tag_configure("yes", background="#e8f6ea")
-        self.tree.tag_configure("done", foreground="#888888")
-        ysb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=ysb.set)
-        self.tree.pack(side="left", fill="both", expand=True)
-        ysb.pack(side="right", fill="y")
-        self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_detail())
-        self.tree.bind("<Double-1>", lambda e: self.open_url("website"))
-        pan.add(tf, weight=4)
-
-        # detail panel
-        det = ttk.LabelFrame(pan, text="Details", padding=6)
-        pan.add(det, weight=1)
-        left = ttk.Frame(det)
-        left.pack(side="left", fill="both", expand=True)
-        self.detail = tk.Text(left, height=7, wrap="word", relief="flat", font=("Segoe UI", 9))
-        self.detail.pack(fill="both", expand=True)
-        self.detail.configure(state="disabled")
-        right = ttk.Frame(det)
-        right.pack(side="right", fill="y", padx=(8, 0))
-        ttk.Label(right, text="Mein Status:").grid(row=0, column=0, columnspan=2, sticky="w")
-        self.status_var = tk.StringVar()
-        self.status_box = ttk.Combobox(right, textvariable=self.status_var, values=STATUS_CHOICES, width=22)
-        self.status_box.grid(row=1, column=0, sticky="we")
-        self.status_box.bind("<<ComboboxSelected>>", lambda e: self.save_status())
-        self.status_box.bind("<Return>", lambda e: self.save_status())
-        ttk.Button(right, text="Status speichern", command=self.save_status)\
-            .grid(row=1, column=1, sticky="we", padx=(4, 0))
-        actions = (("E-Mail kopieren", self.copy_email),
-                   ("Website öffnen", lambda: self.open_url("website")),
-                   ("Quelle E-Mail", lambda: self.open_url("email_source")),
-                   ("Quelle „bildet aus“", lambda: self.open_url("trains_source")),
-                   ("Quelle Ansprechpartner", lambda: self.open_url("contact_source")),
-                   ("Auf Karte zeigen", self.open_map))
-        for i, (text, cmd) in enumerate(actions):
-            ttk.Button(right, text=text, command=cmd).grid(
-                row=2 + i // 2, column=i % 2, sticky="we", padx=(0 if i % 2 == 0 else 4, 0),
-                pady=(8 if i < 2 else 2, 0))
-
-        # bottom buttons
-        bot = ttk.Frame(res)
-        bot.pack(fill="x", pady=(4, 0))
-        self.file_var = tk.StringVar(value="Keine Datei geladen.")
-        ttk.Label(bot, textvariable=self.file_var).pack(side="left")
-        ttk.Button(bot, text="Ordner öffnen", command=self.open_folder).pack(side="right")
-        ttk.Button(bot, text="In Excel öffnen", command=self.open_in_excel).pack(side="right", padx=4)
-
-        # log
-        self.logtext = tk.Text(logf, wrap="none", font=("Consolas", 9))
-        lsb = ttk.Scrollbar(logf, orient="vertical", command=self.logtext.yview)
-        self.logtext.configure(yscrollcommand=lsb.set)
-        self.logtext.pack(side="left", fill="both", expand=True)
-        lsb.pack(side="right", fill="y")
-
-    # ------------------------------------------------------------------ search
-    def pick_folder(self):
-        d = filedialog.askdirectory(initialdir=self.folder_var.get() or str(Path.home()))
-        if d:
-            self.folder_var.set(d)
-
-    def start_search(self):
-        if self.worker and self.worker.is_alive():
-            return
-        city = self.city_var.get().strip()
-        if not city:
-            messagebox.showinfo(APP_NAME, "Bitte eine Stadt eingeben.")
-            return
-        try:
-            radius = float(self.radius_var.get().replace(",", "."))
-        except ValueError:
-            messagebox.showinfo(APP_NAME, "Bitte einen Radius in km eingeben, z. B. 10.")
-            return
-        radius = max(0.5, min(radius, 100.0))
-        folder = Path(self.folder_var.get() or default_folder())
-        out = folder / f"pflege_{pf.slugify(city)}_{radius:g}km.csv"
-        self.stop_event.clear()
-        self.start_btn.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
-        self.logtext.delete("1.0", "end")
-        self.phase_var.set("Suche läuft …")
-        self.pbar.configure(value=0, maximum=1)
-        opts = dict(broad=self.broad_var.get(), find_websites=self.find_var.get(),
-                    delimiter=";", stop=self.stop_event)
-        self.worker = threading.Thread(target=self._run, args=(city, radius, out, opts), daemon=True)
-        self.worker.start()
-        self._save_settings()
-
-    def _run(self, city, radius, out, opts):
-        t0 = time.time()
-        try:
-            for attempt in range(2):
-                try:
-                    pf.run_search(city, radius, out, **opts)
-                    break
-                except PermissionError:
-                    if attempt:
-                        raise
-                    self.q.put(("excel_locked", str(out)))
-                    time.sleep(20)  # give the user time to close the file
-            self.q.put(("done", (str(out), time.time() - t0)))
-        except pf.Stopped:
-            self.q.put(("stopped", None))
-        except LookupError as ex:
-            self.q.put(("error", str(ex)))
-        except PermissionError:
-            self.q.put(("error", f"Die Datei ist noch geöffnet (z. B. in Excel):\n{out}\n"
-                                 "Bitte schließen und die Suche erneut starten. Dank Zwischenspeicher "
-                                 "geht der zweite Lauf schnell."))
-        except Exception as ex:  # show anything unexpected instead of dying silently
-            self.q.put(("error", f"{type(ex).__name__}: {ex}"))
-
-    def stop_search(self):
-        self.stop_event.set()
-        self.stop_btn.configure(state="disabled")
-        self.phase_var.set("Wird gestoppt … (laufende Websites werden noch beendet)")
-
-    def _poll(self):
-        try:
-            while True:
-                kind, val = self.q.get_nowait()
-                if kind == "log":
-                    self.logtext.insert("end", val + "\n")
-                    self.logtext.see("end")
-                elif kind == "progress":
-                    phase, done, total = val
-                    self.pbar.configure(maximum=max(total, 1), value=done)
-                    self.phase_var.set(f"{phase} … {done}/{total}" if total > 1 else f"{phase} …")
-                elif kind == "excel_locked":
-                    messagebox.showwarning(APP_NAME, "Die Ergebnisdatei ist gerade geöffnet (z. B. in Excel).\n"
-                                           "Bitte innerhalb von 20 Sekunden schließen, dann wird gespeichert.")
-                elif kind in ("done", "stopped", "error"):
-                    self.start_btn.configure(state="normal")
-                    self.stop_btn.configure(state="disabled")
-                    if kind == "done":
-                        path, secs = val
-                        self.load_csv(Path(path))
-                        n_mail = sum(1 for r in self.rows if r.get("email"))
-                        n_yes = sum(1 for r in self.rows if r.get("trains") == "yes")
-                        self.phase_var.set(f"Fertig in {secs:.0f} s: {len(self.rows)} Einrichtungen, "
-                                           f"{n_mail} mit E-Mail, {n_yes} bilden nachweislich aus.")
-                        self.nb.select(0)
-                    elif kind == "stopped":
-                        self.phase_var.set("Gestoppt. (Bereits gelesene Seiten sind zwischengespeichert.)")
-                    else:
-                        self.phase_var.set("Fehler – siehe Meldung.")
-                        messagebox.showerror(APP_NAME, val)
-        except queue.Empty:
-            pass
-        self.after(100, self._poll)
-
-    # ------------------------------------------------------------------ results
-    def open_csv_dialog(self):
-        p = filedialog.askopenfilename(initialdir=self.folder_var.get(), filetypes=[("CSV", "*.csv")])
-        if p:
-            self.load_csv(Path(p))
-
-    def load_csv(self, path: Path):
-        try:
-            self.rows, self.delim = read_csv(path)
-        except OSError as ex:
-            messagebox.showerror(APP_NAME, f"Datei kann nicht gelesen werden:\n{ex}")
-            return
-        self.csv_path = path
-        self.file_var.set(f"Datei: {path}")
-        self._save_settings()
-        self.refresh_table()
-
-    def visible_rows(self) -> list[tuple[int, dict]]:
-        f = self.filter_var.get().strip().lower()
+    def files(self) -> list[dict]:
         out = []
-        for i, r in enumerate(self.rows):
-            if self.only_mail.get() and not r.get("email"):
-                continue
-            if self.only_trains.get() and r.get("trains") != "yes":
-                continue
-            if self.only_core.get() and not (r.get("match", "core").startswith("core")):
-                continue
-            if self.hide_done.get() and r.get("status", "").strip():
-                continue
-            if f and f not in " ".join(str(v) for v in r.values()).lower():
-                continue
-            out.append((i, r))
-        if self.sort_col:
-            out.sort(key=lambda ir: str(ir[1].get(self.sort_col, "")).lower(), reverse=self.sort_rev)
+        try:
+            for p in sorted(self.folder().glob("pflege_*.csv"), key=lambda p: -p.stat().st_mtime):
+                out.append({"path": str(p), "name": p.stem.removeprefix("pflege_"),
+                            "mtime": p.stat().st_mtime})
+        except OSError:
+            pass
         return out
 
-    def refresh_table(self):
-        sel = self.tree.selection()
-        self.tree.delete(*self.tree.get_children())
-        vis = self.visible_rows()
-        for i, r in vis:
-            vals = [TRAINS_DE.get(r.get(k, ""), r.get(k, "")) if k == "trains" else r.get(k, "")
-                    for k, _, _ in COLUMNS]
-            tags = []
-            if r.get("trains") == "yes":
-                tags.append("yes")
-            if r.get("status", "").strip():
-                tags.append("done")
-            self.tree.insert("", "end", iid=str(i), values=vals, tags=tags)
-        self.count_var.set(f"{len(vis)} von {len(self.rows)} angezeigt")
-        if sel and self.tree.exists(sel[0]):
-            self.tree.selection_set(sel[0])
-            self.tree.see(sel[0])
+    def on_log(self, msg: str):
+        with self.lock:
+            self.logs.append(msg)
+            del self.logs[:-400]
 
-    def sort_by(self, col):
-        self.sort_rev = (not self.sort_rev) if self.sort_col == col else False
-        self.sort_col = col
-        self.refresh_table()
+    def on_progress(self, phase: str, done: int, total: int):
+        with self.lock:
+            self.phase, self.done, self.total = phase, done, total
 
-    def current(self) -> dict | None:
-        sel = self.tree.selection()
-        return self.rows[int(sel[0])] if sel else None
+    def start(self, city: str, radius: float, broad: bool, find: bool) -> str:
+        with self.lock:
+            if self.running:
+                return "Es läuft schon eine Suche."
+            self.running, self.error, self.finished_file = True, "", ""
+            self.logs, self.phase, self.done, self.total = [], "Ort suchen", 0, 1
+            self.stop.clear()
+        radius = max(0.5, min(radius, 100.0))
+        self.settings.update(city=city, radius=radius, broad=broad, find_websites=find)
+        self.save_settings()
+        out = self.folder() / f"pflege_{pf.slugify(city)}_{radius:g}km.csv"
+        threading.Thread(target=self._run, args=(city, radius, out, broad, find), daemon=True).start()
+        return ""
 
-    def show_detail(self):
-        r = self.current()
-        self.detail.configure(state="normal")
-        self.detail.delete("1.0", "end")
-        if r:
-            lines = [
-                ("Name", r.get("name")), ("Art", r.get("type")), ("Adresse", r.get("address")),
-                ("Telefon", r.get("phone")), ("Website", r.get("website")),
-                ("E-Mail", r.get("email")), ("  gefunden auf", r.get("email_source")),
-                ("Weitere E-Mails", r.get("other_emails")), ("E-Mail laut OSM", r.get("osm_email")),
-                ("Ansprechpartner", r.get("contact")), ("  gefunden auf", r.get("contact_source")),
-                ("Bildet aus", TRAINS_DE.get(r.get("trains", ""), r.get("trains"))),
-                ("  Beleg", r.get("trains_evidence")), ("  gefunden auf", r.get("trains_source")),
-                ("Treffer", r.get("match")), ("Website-Quelle", r.get("website_source")),
-                ("Hinweise", r.get("notes")),
-            ]
-            for k, v in lines:
-                if v:
-                    self.detail.insert("end", f"{k}: ", ("k",))
-                    self.detail.insert("end", f"{v}\n")
-            self.detail.tag_configure("k", font=("Segoe UI", 9, "bold"))
-            self.status_var.set(r.get("status", ""))
-        self.detail.configure(state="disabled")
-
-    def save_status(self):
-        r = self.current()
-        if not r or not self.csv_path:
-            return
-        r["status"] = self.status_var.get().strip()
+    def _run(self, city, radius, out, broad, find):
+        err, done_file = "", ""
         try:
-            write_rows(self.csv_path, self.rows, self.delim)
+            pf.run_search(city, radius, out, broad=broad, find_websites=find,
+                          delimiter=";", stop=self.stop)
+            done_file = str(out)
+        except pf.Stopped:
+            err = "Suche gestoppt. Bereits gelesene Seiten sind gespeichert, der nächste Lauf geht schneller."
+        except LookupError:
+            err = f"„{city}“ wurde nicht gefunden. Bitte den Ortsnamen prüfen, z. B. „Bad Hersfeld“."
         except PermissionError:
-            messagebox.showwarning(APP_NAME, "Speichern nicht möglich: Die Datei ist geöffnet "
-                                             "(z. B. in Excel). Bitte schließen und erneut speichern.")
-            return
-        self.refresh_table()
-        self.phase_var.set(f"Status gespeichert: {r.get('name')} → {r['status'] or '(leer)'}")
+            err = (f"Die Datei {out.name} ist noch geöffnet, wahrscheinlich in Excel. "
+                   "Bitte schließen und die Suche erneut starten.")
+        except RuntimeError as ex:
+            err = f"OpenStreetMap antwortet gerade nicht ({ex}). Bitte in ein paar Minuten erneut suchen."
+        except Exception as ex:  # anything else: show it instead of failing silently
+            err = f"Unerwarteter Fehler: {type(ex).__name__}: {ex}"
+        with self.lock:
+            self.running, self.error, self.finished_file = False, err, done_file
+            if done_file:
+                self.settings["last_file"] = done_file
+        self.save_settings()
 
-    def copy_email(self):
-        r = self.current()
-        if r and r.get("email"):
-            self.clipboard_clear()
-            self.clipboard_append(r["email"])
-            self.phase_var.set(f"Kopiert: {r['email']}")
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {"running": self.running, "phase": self.phase, "done": self.done, "total": self.total,
+                    "logs": self.logs[-200:], "error": self.error, "finished_file": self.finished_file,
+                    "settings": self.settings, "files": self.files()}
 
-    def open_url(self, field):
-        r = self.current()
-        if r and r.get(field):
-            webbrowser.open(r[field])
 
-    def open_map(self):
-        r = self.current()
-        if r and r.get("lat") and r.get("lon"):
-            webbrowser.open(f"https://www.openstreetmap.org/?mlat={r['lat']}&mlon={r['lon']}#map=17/{r['lat']}/{r['lon']}")
+STATE: State | None = None
+TOKEN = secrets.token_urlsafe(24)
 
-    def open_in_excel(self):
-        if self.csv_path and self.csv_path.exists():
-            open_path(self.csv_path)
 
-    def open_folder(self):
-        folder = Path(self.folder_var.get() or default_folder())
-        folder.mkdir(parents=True, exist_ok=True)
-        open_path(folder)
+def call_on_main(fn, *args):
+    fut: Future = Future()
+    STATE.main_calls.put((fn, args, fut))
+    return fut.result(timeout=600)
 
-    def _on_close(self):
-        if self.worker and self.worker.is_alive():
-            if not messagebox.askyesno(APP_NAME, "Die Suche läuft noch. Trotzdem beenden?"):
-                return
-            self.stop_event.set()
-        self._save_settings()
-        self.destroy()
+
+def pick_folder_dialog(initial: str) -> str:
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    try:
+        return filedialog.askdirectory(initialdir=initial or str(Path.home()),
+                                       title="Ordner für die Ergebnisse wählen") or ""
+    finally:
+        root.destroy()
+
+
+# --------------------------------------------------------------------------
+# HTTP
+# --------------------------------------------------------------------------
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = APP_NAME
+
+    def log_message(self, *a):  # keep the console quiet
+        pass
+
+    def _send(self, code: int, body: bytes, ctype: str):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code: int = 200):
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _authorized(self) -> bool:
+        host = (self.headers.get("Host") or "").split(":")[0]
+        return host in ("127.0.0.1", "localhost") and self.headers.get("X-Token") == TOKEN
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            return json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return {}
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path == "/":
+            if parse_qs(u.query).get("t", [""])[0] != TOKEN:
+                return self._send(403, b"Forbidden", "text/plain")
+            html = (RES_DIR / "ui.html").read_text(encoding="utf-8").replace("__TOKEN__", TOKEN)
+            return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+        if not self._authorized():
+            return self._json({"error": "forbidden"}, 403)
+        STATE.last_ping = time.time()
+        if u.path == "/api/state":
+            return self._json(STATE.snapshot())
+        if u.path == "/api/results":
+            path = Path(parse_qs(u.query).get("file", [""])[0])
+            if path.suffix != ".csv" or not path.exists():
+                return self._json({"error": "Datei nicht gefunden."}, 404)
+            try:
+                rows, _ = read_csv(path)
+            except OSError as ex:
+                return self._json({"error": str(ex)}, 500)
+            STATE.settings["last_file"] = str(path)
+            STATE.save_settings()
+            return self._json({"file": str(path), "rows": rows})
+        return self._json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        if not self._authorized():
+            return self._json({"error": "forbidden"}, 403)
+        STATE.last_ping = time.time()
+        path = urlparse(self.path).path
+        b = self._body()
+        if path == "/api/ping":
+            return self._json({"ok": True})
+        if path == "/api/search":
+            city = str(b.get("city", "")).strip()
+            if not city:
+                return self._json({"error": "Bitte eine Stadt eingeben."}, 400)
+            try:
+                radius = float(str(b.get("radius", 10)).replace(",", "."))
+            except ValueError:
+                return self._json({"error": "Der Radius muss eine Zahl sein, z. B. 10."}, 400)
+            err = STATE.start(city, radius, bool(b.get("broad", True)), bool(b.get("find_websites", True)))
+            return self._json({"error": err} if err else {"ok": True}, 409 if err else 200)
+        if path == "/api/stop":
+            STATE.stop.set()
+            return self._json({"ok": True})
+        if path == "/api/settings":
+            for k in ("broad", "find_websites"):
+                if k in b:
+                    STATE.settings[k] = bool(b[k])
+            if b.get("folder"):
+                STATE.settings["folder"] = str(b["folder"])
+            STATE.save_settings()
+            return self._json({"ok": True, "settings": STATE.settings})
+        if path == "/api/pickfolder":
+            folder = call_on_main(pick_folder_dialog, STATE.settings.get("folder", ""))
+            if folder:
+                STATE.settings["folder"] = folder
+                STATE.save_settings()
+            return self._json({"folder": folder})
+        if path == "/api/status":
+            return self._save_status(b)
+        if path == "/api/open":
+            return self._open(b)
+        return self._json({"error": "not found"}, 404)
+
+    def _save_status(self, b: dict):
+        path = Path(str(b.get("file", "")))
+        if path.suffix != ".csv" or not path.exists():
+            return self._json({"error": "Datei nicht gefunden."}, 404)
+        rows, delim = read_csv(path)
+        key_ids, key_name = b.get("osm_ids", ""), b.get("name", "")
+        hit = [r for r in rows if r.get("osm_ids", "") == key_ids and r.get("name", "") == key_name]
+        if not hit:
+            return self._json({"error": "Eintrag nicht gefunden. Bitte die Liste neu laden."}, 404)
+        hit[0]["status"] = str(b.get("status", "")).strip()
+        try:
+            write_rows(path, rows, delim)
+        except PermissionError:
+            return self._json({"error": "Nicht gespeichert: Die Datei ist geöffnet, wahrscheinlich in Excel. "
+                                        "Bitte schließen und erneut versuchen."}, 409)
+        return self._json({"ok": True})
+
+    def _open(self, b: dict):
+        kind, value = b.get("kind"), str(b.get("value", ""))
+        if kind == "url" and value.startswith(("http://", "https://", "mailto:")):
+            webbrowser.open(value)
+        elif kind == "file" and value.endswith(".csv") and Path(value).exists():
+            open_path(Path(value))
+        elif kind == "folder":
+            f = STATE.folder()
+            f.mkdir(parents=True, exist_ok=True)
+            open_path(f)
+        else:
+            return self._json({"error": "Kann nicht geöffnet werden."}, 400)
+        return self._json({"ok": True})
+
+
+# --------------------------------------------------------------------------
+# window
+# --------------------------------------------------------------------------
+
+def find_edge() -> str | None:
+    cands = [shutil.which("msedge"), shutil.which("microsoft-edge"), shutil.which("microsoft-edge-stable")]
+    for env in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+        base = os.environ.get(env)
+        if base:
+            cands.append(str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+    for env in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        base = os.environ.get(env)
+        if base:
+            cands.append(str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+    return next((c for c in cands if c and Path(c).exists()), None)
+
+
+def open_window(url: str) -> subprocess.Popen | None:
+    if os.environ.get("PFLEGE_NO_WINDOW"):
+        return None
+    exe = find_edge()
+    if exe:
+        profile = app_dir() / "window"
+        return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={profile}",
+                                 "--window-size=1320,860", "--no-first-run", "--no-default-browser-check",
+                                 "--disable-features=Translate"])
+    webbrowser.open(url)
+    return None
+
+
+def serve(port: int = 0) -> tuple[ThreadingHTTPServer, str]:
+    global STATE
+    STATE = State()
+    pf.LOG_HOOK = STATE.on_log
+    pf.PROGRESS_HOOK = STATE.on_progress
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, f"http://127.0.0.1:{httpd.server_address[1]}/?t={TOKEN}"
 
 
 def selftest(report: str) -> int:
     """Used by the build: checks that the packaged exe has everything it needs."""
+    import urllib.request
     lines, ok = [], True
     try:
-        import bs4, certifi, requests  # noqa: F401
-        lines.append(f"certifi bundle: {certifi.where()} exists={Path(certifi.where()).exists()}")
+        import bs4, certifi, requests, tkinter  # noqa: F401
+        lines.append(f"certifi: {Path(certifi.where()).exists()}")
         r = requests.get("https://nominatim.openstreetmap.org/status", timeout=30,
                          headers={"User-Agent": pf.USER_AGENT})
         lines.append(f"HTTPS: {r.status_code}")
         ok &= r.status_code == 200
         ok &= pf.classify({"amenity": "nursing_home", "name": "Haus Test"})[0] == "Pflegeheim"
         ok &= pf.classify({"amenity": "bank", "name": "Sparkasse Klinikum"}) is None
-        lines.append(f"classify: {ok}")
-        root = tk.Tk()
-        root.withdraw()
-        root.destroy()
-        lines.append("tkinter: ok")
+        httpd, url = serve()
+        html = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
+        ok &= "PflegeFinder" in html and TOKEN in html
+        req = urllib.request.Request(url.split("?")[0] + "api/state", headers={"X-Token": TOKEN})
+        st = json.loads(urllib.request.urlopen(req, timeout=10).read())
+        ok &= "settings" in st
+        lines.append(f"ui + api: {ok}")
+        httpd.shutdown()
     except Exception as ex:  # report everything the build should know about
         ok = False
         lines.append(f"FAILED: {type(ex).__name__}: {ex}")
@@ -526,13 +397,31 @@ def selftest(report: str) -> int:
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
         sys.exit(selftest(sys.argv[2]))
-    if sys.platform.startswith("win"):
-        try:  # sharp text on high-DPI screens
-            import ctypes
-            ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:
+    port = int(os.environ.get("PFLEGE_PORT", "0"))
+    httpd, url = serve(port)
+    if os.environ.get("PFLEGE_NO_WINDOW"):
+        print(url, flush=True)
+    win = open_window(url)
+    started = time.time()
+    # main thread: run dialogs for the UI, and end when the window is gone
+    while True:
+        try:
+            fn, args, fut = STATE.main_calls.get(timeout=0.5)
+            try:
+                fut.set_result(fn(*args))
+            except Exception as ex:
+                fut.set_exception(ex)
+        except queue.Empty:
             pass
-    App().mainloop()
+        if win is not None and win.poll() is not None:
+            if time.time() - started < 15:
+                win = None   # launcher handed over to a running browser: fall back to pings
+            else:
+                break        # app window closed
+        if win is None and not os.environ.get("PFLEGE_NO_WINDOW") and time.time() - STATE.last_ping > 300:
+            break   # browser tab closed (no ping for 5 minutes)
+    STATE.stop.set()
+    httpd.shutdown()
 
 
 if __name__ == "__main__":
