@@ -3,7 +3,7 @@ name: Build Windows app
 on:
   push:
     branches: [claude/happy-clarke-081fsn, main]
-    paths: [pflege_app.py, pflege_finder.py, ui.html, requirements.txt, .github/workflows/build-windows.yml]
+    paths: [app.py, jobfinder.py, profiles.py, arbeitsagentur.py, ui.html, requirements.txt, .github/workflows/build-windows.yml]
   workflow_dispatch:
 
 permissions:
@@ -19,12 +19,12 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: python -m pip install -r requirements.txt pyinstaller
-      - name: Build PflegeFinder.exe
-        run: pyinstaller --noconfirm --onefile --windowed --name PflegeFinder --add-data "ui.html;." pflege_app.py
-      - name: Self-test the exe (imports, HTTPS, classification, UI server)
+      - name: Build JobFinder.exe
+        run: pyinstaller --noconfirm --onefile --windowed --name JobFinder --add-data "ui.html;." app.py
+      - name: Self-test the exe (imports, HTTPS, Arbeitsagentur, classification, UI server)
         shell: pwsh
         run: |
-          $p = Start-Process dist\PflegeFinder.exe -ArgumentList '--selftest', "$env:RUNNER_TEMP\selftest.txt" -Wait -PassThru
+          $p = Start-Process dist\JobFinder.exe -ArgumentList '--selftest', "$env:RUNNER_TEMP\selftest.txt" -Wait -PassThru
           Get-Content "$env:RUNNER_TEMP\selftest.txt"
           if ($p.ExitCode -ne 0) { exit 1 }
       - name: Publish download
@@ -32,7 +32,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # the old download link (PflegeFinder.exe) gets the new app too
+          cp dist/JobFinder.exe dist/PflegeFinder.exe
           gh release delete app-latest --yes --cleanup-tag || true
-          gh release create app-latest dist/PflegeFinder.exe \
-            --title "PflegeFinder für Windows" --target "${{ github.sha }}" \
-            --notes "PflegeFinder.exe herunterladen und doppelklicken. Keine Installation nötig. Gebaut aus ${{ github.sha }}."
+          gh release create app-latest dist/JobFinder.exe dist/PflegeFinder.exe \
+            --title "JobFinder für Windows" --target "${{ github.sha }}" \
+            --notes "JobFinder.exe herunterladen und doppelklicken. Keine Installation nötig. Gebaut aus ${{ github.sha }}."

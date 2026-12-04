@@ -1,111 +1,127 @@
-# pflege_finder
+# JobFinder
 
-Finds possible employers for an **Ausbildung als Pflegefachmann/Pflegefachfrau**
-around a German city, for Initiativbewerbungen.
+Finds employers to write to, for an Ausbildung or a job, anywhere in Germany.
+Four sections:
+
+| Section | What it finds |
+|---|---|
+| **Pflege · Ausbildung** | Ausbildungsbetriebe für Pflegefachmann/-frau: Krankenhäuser, Pflegeheime, ambulante Pflegedienste (plus Rehakliniken, Hospize, Tagespflege in the broad search) |
+| **Elektroniker · Ausbildung** | Betriebe for every Elektroniker specialty: Elektrohandwerk (Energie- und Gebäudetechnik), Industrie (Betriebstechnik, Automatisierung, Geräte und Systeme), Stadtwerke/Netzbetreiber, Gebäudetechnik, Solar, Informations- und Systemtechnik |
+| **Elektroniker · Job** | The same employers, checked for open Elektroniker/Elektriker positions instead of Ausbildung |
+| **Gastronomie · Ausbildung** | Hotels, restaurants, event venues and caterers for Fachkraft für Restaurants und Veranstaltungsgastronomie (Restaurantfachmann/-frau) |
 
 ### Windows app (easiest)
 
-1. Download **PflegeFinder.exe**:
-   https://github.com/aminehaouam/maps/releases/download/app-latest/PflegeFinder.exe
-2. Double-click it. No installation, no Python needed. On the first start
-   Windows may show "Windows hat den PC geschützt": click **Weitere
-   Informationen → Trotzdem ausführen** (the app is not code-signed).
-3. Enter a city and radius, click **Suche starten**.
+1. Download **JobFinder.exe**:
+   https://github.com/aminehaouam/maps/releases/download/app-latest/JobFinder.exe
+2. Double-click it. No installation. On the first start Windows may show
+   "Windows hat den PC geschützt": click **Weitere Informationen → Trotzdem
+   ausführen** (the app is not code-signed).
+3. Pick a section, then where: **im Umkreis von** N km um a city, **in einem
+   Bundesland**, or **in ganz Deutschland**. Click **Suchen**.
 
-The app opens in its own window (Microsoft Edge app mode, built into
-Windows 10/11; without Edge it opens in the default browser) and ends when you
-close that window. You type the search as a sentence ("Ausbildungsbetriebe im
-Umkreis von 10 km um Göttingen"), watch the websites being read, then go
-through the list: filter (mit E-Mail, bilden aus, noch offen, mit Status),
-see each employer's e-mail, Ausbildung evidence and contact person with the
-page they come from, copy the e-mail or start a mail with the subject filled
-in, and set **Mein Stand** (Beworben, Antwort erhalten, Vorstellungsgespräch,
-Zusage, Absage, Nicht passend, or your own). It is saved straight into the
-CSV. Results go to `Dokumente\PflegeFinder` (changeable in Einstellungen);
-earlier searches are listed on the start screen. The .exe is rebuilt by GitHub
-Actions on every change (`.github/workflows/build-windows.yml`).
+Your results, statuses and settings from the old PflegeFinder app are taken over.
+
+What the app helps you with:
+
+* **Best first.** Employers with a current Arbeitsagentur ad, proof that they
+  train/hire, an application e-mail and a named contact are at the top.
+* **Arbeitsagentur ads.** Live Ausbildung and job ads from the Bundesagentur
+  für Arbeit are merged in. The ad often names the contact person and an
+  application e-mail. Temp agencies and recruiters are left out unless you
+  switch them on in Einstellungen (better for a direct contract).
+* **Resume.** The list is saved while the search runs. Stop at any time; start
+  the same search again and it continues where it stopped (maps, ads and every
+  website already read are remembered).
+* **Write the application.** "Bewerbung schreiben" opens your mail program
+  with subject and text (anrede from the contact person, your name from
+  Einstellungen). Attach your PDF and set the status to *Beworben*.
+* **Follow up.** Each status gets a date. After 10 days without answer the
+  employer appears under **Nachfassen**.
+* **No double applications.** A company you already gave a status in another
+  section's list is marked "schon kontaktiert".
+* **Notes** per employer, **filters** (E-Mail, bildet aus / sucht
+  Elektroniker, Stellenanzeige, International, Noch offen, Nachfassen),
+  sorting, **Export** of the current view to Excel, and **E-Mails kopieren**.
+* Hints found on the website or ad: **international** applicants welcome
+  (Anerkennung, Sprachkurs, Visum) and **Unterkunft** (Wohnung, Personalzimmer).
+
+Whole Germany is tens of thousands of employers and runs for hours; a
+Bundesland takes from 20 minutes to a few hours. You can use the list while it
+grows.
 
 ### Command line
 
-Linux/macOS:
-
 ```bash
 pip install -r requirements.txt
-python3 pflege_finder.py            # asks for city and radius
-python3 pflege_finder.py --city Göttingen --radius 10
+python3 jobfinder.py                                    # Pflege, asks for city and radius
+python3 jobfinder.py --profile elektro-ausbildung --city Göttingen --radius 20
+python3 jobfinder.py --profile elektro-job --state DE-NI
+python3 jobfinder.py --profile gastro --germany
+python3 app.py                                          # the app, in your browser
 ```
 
-## What it does
+Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
+`--no-ads`, `--zeitarbeit`, `--narrow`, `--no-find-websites`, `--no-crawl`,
+`--max-sites N`, `--workers N`, `--refresh`, `--delimiter`.
 
-1. Geocodes the city with Nominatim (max. 1 request/s). Radius up to 100 km.
-2. Searches OpenStreetMap through Overpass (mirror fallback, backoff on 429/504).
-   **Broad search is the default**; `--narrow` searches only the core tags.
-   The `match` column says why each row is there, `core: …` or `broad: …`,
-   so you can filter.
-   * **core**: `amenity=hospital`, `amenity=nursing_home`,
-     `social_facility=nursing_home`, `social_facility=assisted_living`, and for
-     ambulante Pflegedienste `social_facility=ambulatory_care`,
-     `healthcare=nurse|home_care|nursing`, `social_facility=outreach` with a
-     care name, and objects named *Pflegedienst, Sozialstation,
-     Diakoniestation, Krankenpflege, Intensivpflege, …*
-   * **broad**: `healthcare=hospital`, clinics (`amenity/healthcare=clinic`),
-     Rehakliniken, Hospize, Tagespflege (`social_facility=day_care`), senior or
-     care group homes (Pflege-WGs), `social_facility:for=senior`, and
-     care-tagged objects named *Altenheim, Seniorenzentrum, Seniorenresidenz,
-     Pflegezentrum, Wohnstift, Kurzzeitpflege, Klinik, Krankenhaus, …*.
-     Pflegeschulen are listed as `Pflegeschule (kein Arbeitgeber)`: they are
-     not employers, but they know which employers train.
-   * Never included: banks, ATMs and bus stops named "Klinikum", doctors'
-     practices/MVZ, dentists, vets, car/garden/foot "Pflege", sheltered
-     workshops, children's and youth facilities. (Under §7 PflBG only hospitals
-     and stationäre/teilstationäre/ambulante Pflegeeinrichtungen can be the
-     Ausbildungsbetrieb.)
-3. Removes duplicates (same name nearby, same website within 300 m, near-identical
-   names within 80 m, same leading name within 250 m, same address). Employers
-   that share one application e-mail are flagged in `notes`.
-4. Finds a website for employers that have none in OSM (`website_source` says
-   how): the operator's website in OSM, the official website in Wikidata, or a
-   check of obvious `.de` domains built from the name. A domain is only
-   accepted if the site shows the employer's postcode + street (or postcode +
-   name, or its phone number from OSM). `--no-find-websites` turns this off.
-5. Visits the employer's own website only (same domain), up to 10 pages: start
-   page, Ausbildung, Karriere, Impressum, Kontakt. Honors robots.txt and waits
-   1.5 s between requests to the same host.
-   * **email**: copied from the site (mailto links, `(at)`-style text,
-     Cloudflare-protected addresses). Never guessed. Application addresses
-     (bewerbung@, karriere@, personal@ …) are preferred. An e-mail that only
-     OSM lists is shown separately in `osm_email`.
-   * **contact**: a person named next to a role (Ausbildungsleitung,
-     Praxisanleitung, PDL, Personal, Einrichtungsleitung, Ansprechpartner,
-     Geschäftsführung as last resort).
-   * **trains**: `yes` only if a page mentions Pflegefachmann/-frau/-leute,
-     generalistische Ausbildung or "Ausbildung zur Pflegefachkraft" in a
-     training context; else `unknown`.
-   * Each value has its source URL (`email_source`, `contact_source`,
-     `trains_source` + `trains_evidence` snippet).
-6. Writes `pflege_<city>_<radius>km.csv`.
+## How it works
+
+1. **Place.** A radius around a city (Nominatim, max. 1 request/s), or one
+   Bundesland / all 16 queried one by one.
+2. **OpenStreetMap** (Overpass, mirror fallback, backoff). Each section has its
+   own tags and name patterns; the broad search (default) adds related
+   employers. The `match` column says why each row is there.
+   * Pflege: `amenity=hospital|nursing_home`, `social_facility=nursing_home|assisted_living|ambulatory_care`,
+     `healthcare=nurse|home_care`, care names (Pflegedienst, Sozialstation …).
+     Never banks/bus stops named "Klinikum", doctors, MVZ, car "Pflege".
+   * Elektroniker: `craft=electrician|photovoltaic|solar`,
+     `office=energy_supplier`, names with Elektro/Elektrotechnik/Gebäudetechnik …;
+     broad adds `shop=electrical`, `craft=electronics_repair|hvac`, industrial
+     works with a website and names with Automation/Schaltanlagen/Stadtwerke …
+   * Gastronomie: `tourism=hotel`, `amenity=restaurant`; broad adds
+     `amenity=events_venue|conference_centre|biergarten`, `craft=caterer`,
+     `tourism=guest_house` and Gasthof/Brauhaus names. Fast food, burger and
+     kebab places, cafés and bars are left out. In Bundesland/Germany mode only restaurants with a
+     website are kept (there are over 100,000).
+3. **Arbeitsagentur** job search (public API): ads for the section's job,
+   grouped per employer and matched to the OSM employer nearby, or added as
+   their own row. Ad texts are read for e-mail, contact, temp-agency flag.
+4. **Duplicates** removed (same or similar name nearby, same website, same
+   address); only nearby places are compared, so it scales to all of Germany.
+5. **Websites**: missing ones are looked up (operator website, Wikidata, or a
+   `.de` domain that shows the employer's postcode + street or phone). Then the
+   employer's own site is read, up to 10 pages (start, Ausbildung, Karriere,
+   Jobs, Impressum, Kontakt), robots.txt respected, 1.5 s between requests per
+   host.
+   * **email**: copied from the site or ad, never guessed; application
+     addresses (bewerbung@, karriere@ …) preferred.
+   * **contact**: a person named next to a role (Ausbildungsleitung, Personal,
+     Betriebsleitung, Geschäftsführung …).
+   * **evidence**: `yes` only if a page or ad says they train (or hire, for
+     the job section) for this job, with the sentence and page as proof.
+6. **CSV** `<section>_<place>.csv`, saved every few minutes while running.
 
 ## CSV
 
-`name, type, address, website, email, contact, trains, status`, then
-`match, email_source, contact_source, trains_source, trains_evidence,
-website_source, other_emails, osm_email, phone, notes, osm_ids, lat, lon`.
+`name, type, address, website, email, contact, evidence, status, status_date,
+my_notes, score, ad_title, ad_url, ad_start, ad_count, international, housing,
+match, …sources…, other_emails, osm_email, phone, notes, osm_ids, lat, lon`.
 
-The `status` column is yours: edit it freely. On a later run into the same file
-it is kept (matched by OSM id, else by name + address). Rows you gave a status
-are kept even if a later run no longer finds them (noted "not in latest run").
+`status`, `status_date` and `my_notes` are yours. On every later run they are
+kept (matched by OSM id / ad number, else by name + address). Rows you gave a
+status or a note are kept even if a later run no longer finds them.
 
-## Caching
+## Caching / resume
 
-API answers (7 days) and web pages (14 days) are cached in `.cache/`.
-`--refresh` ignores the cache. Other options: `--delimiter ';'` for German Excel,
-`--narrow`, `--no-find-websites`, `--no-crawl`, `--max-sites N`, `--workers N`,
-`--no-include-assisted-living`.
+Map and Nominatim answers (7 days), ads (1 day), ad texts (14 days), web pages
+(14 days) and what was found on each website (30 days) are cached in `.cache/`
+(the app: `%LOCALAPPDATA%\JobFinder\cache`). That is what makes a repeated or
+stopped search continue instead of starting over. `--refresh` ignores it.
 
 ## Limits
 
-Results depend on OSM: a facility that is not mapped is not found, and one
-without a website and without postcode/phone in OSM usually gets no e-mail
-(check `notes`). Large radii make the name search slow; if it times out the
-tool continues with the tag results and says so. Contact names are found by pattern matching and should be checked on
-the source page before writing to someone.
+Results depend on OSM and on the ads: an employer that is neither mapped nor
+advertising is not found. Contact names are found by pattern matching; check
+them on the source page before writing. The app shows where every value comes
+from.

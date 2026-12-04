@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-PflegeFinder - desktop app around pflege_finder.py.
+JobFinder - desktop app around jobfinder.py.
 
 The interface is an HTML page (ui.html) served from 127.0.0.1 and shown in its
 own window via Microsoft Edge's app mode (present on every Windows 10/11 PC);
 if Edge is missing it opens in the default browser. The app ends when the
-window is closed. Packaged for Windows as PflegeFinder.exe (see
+window is closed. Packaged for Windows as JobFinder.exe (see
 .github/workflows/build-windows.yml).
 """
 from __future__ import annotations
@@ -21,22 +21,44 @@ import sys
 import threading
 import time
 import webbrowser
+from datetime import date
 from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-import pflege_finder as pf
+import jobfinder as pf
+from profiles import PROFILES, STATES
 
-APP_NAME = "PflegeFinder"
+APP_NAME = "JobFinder"
+OLD_APP_NAME = "PflegeFinder"
 RES_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 
 
-def app_dir() -> Path:
+def app_dir(name: str = APP_NAME) -> Path:
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".config")
-    p = Path(base) / APP_NAME
-    p.mkdir(parents=True, exist_ok=True)
+    p = Path(base) / name
+    if name == APP_NAME:
+        p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def env(name: str, default: str = "") -> str:
+    return os.environ.get("JOBFINDER_" + name) or os.environ.get("PFLEGE_" + name) or default
+
+
+def profile_of(path: Path) -> str:
+    """Which section a results file belongs to, from its name ('' if none)."""
+    hits = [k for k, p in PROFILES.items() if path.stem.startswith(p.file_prefix + "_")]
+    return max(hits, key=lambda k: len(PROFILES[k].file_prefix), default="")
+
+
+def norm_row(r: dict) -> dict:
+    """Files from the first PflegeFinder version had 'trains' instead of 'evidence'."""
+    if "evidence" not in r and "trains" in r:
+        r["evidence"] = r.pop("trains")
+        r["evidence_source"] = r.pop("trains_source", "")
+    return r
 
 
 def default_folder() -> Path:
@@ -45,12 +67,15 @@ def default_folder() -> Path:
 
 
 def open_path(path: Path) -> None:
-    if sys.platform.startswith("win"):
-        os.startfile(str(path))  # noqa: S606 - the user's own file or folder
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(path)])
-    else:
-        subprocess.Popen(["xdg-open", str(path)])
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(str(path))  # noqa: S606 - the user's own file or folder
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(path)])
+        else:
+            subprocess.Popen(["xdg-open", str(path)])
+    except OSError:
+        pass   # no program to open it with; the file is saved anyway
 
 
 def read_csv(path: Path) -> tuple[list[dict], str]:
@@ -65,7 +90,8 @@ def read_csv(path: Path) -> tuple[list[dict], str]:
 
 
 def write_rows(path: Path, rows: list[dict], delim: str) -> None:
-    fields = list(pf.CSV_FIELDS) + [k for k in (rows[0].keys() if rows else []) if k not in pf.CSV_FIELDS]
+    fields = list(pf.CSV_FIELDS) + [k for k in (rows[0].keys() if rows else [])
+                                    if k not in pf.CSV_FIELDS and k not in ("trains", "trains_source")]
     tmp = path.with_suffix(path.suffix + ".tmp")
     with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=fields, delimiter=delim, extrasaction="ignore")
@@ -82,11 +108,23 @@ class State:
     def __init__(self):
         self.lock = threading.Lock()
         self.settings_file = app_dir() / "settings.json"
-        try:
-            self.settings = json.loads(self.settings_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            self.settings = {}
+        self.settings = {}
+        # take over the settings (and so the results folder) of the old PflegeFinder app
+        for f in (self.settings_file, app_dir(OLD_APP_NAME) / "settings.json"):
+            try:
+                self.settings = json.loads(f.read_text(encoding="utf-8"))
+                break
+            except (OSError, ValueError):
+                continue
         self.settings.setdefault("folder", str(default_folder()))
+        self.settings.setdefault("profile", "pflege")
+        self.settings.setdefault("mode", "radius")
+        self.settings.setdefault("state", "DE-NI")
+        self.settings.setdefault("use_ads", True)
+        self.settings.setdefault("zeitarbeit", False)
+        self.settings.setdefault("my_name", "")
+        self.current_file = ""
+        self._contacted_cache: dict = {}
         self.settings.setdefault("broad", True)
         self.settings.setdefault("find_websites", True)
         self.settings.setdefault("radius", 10)
@@ -112,11 +150,42 @@ class State:
     def files(self) -> list[dict]:
         out = []
         try:
-            for p in sorted(self.folder().glob("pflege_*.csv"), key=lambda p: -p.stat().st_mtime):
-                out.append({"path": str(p), "name": p.stem.removeprefix("pflege_"),
-                            "mtime": p.stat().st_mtime})
+            for p in sorted(self.folder().glob("*.csv"), key=lambda p: -p.stat().st_mtime):
+                key = profile_of(p)
+                if key:
+                    out.append({"path": str(p), "profile": key,
+                                "name": p.stem[len(PROFILES[key].file_prefix) + 1:], "mtime": p.stat().st_mtime})
         except OSError:
             pass
+        return out
+
+    def contacted(self, exclude: Path) -> dict:
+        """E-mails and names you already gave a status in your OTHER lists, so the
+        same company is not written to twice from two sections."""
+        out = {}
+        for f in self.files():
+            p = Path(f["path"])
+            if p == exclude:
+                continue
+            try:
+                mt = p.stat().st_mtime
+                hit = self._contacted_cache.get(str(p))
+                if not hit or hit[0] != mt:
+                    rows, _ = read_csv(p)
+                    marks = [(r.get("email", "").lower(), pf.norm_name(r.get("name", "")), r.get("status", ""),
+                              r.get("status_date", ""), r.get("name", ""))
+                             for r in rows if (r.get("status") or "").strip()]
+                    hit = (mt, marks)
+                    self._contacted_cache[str(p)] = hit
+            except (OSError, csv.Error):
+                continue
+            label = PROFILES[f["profile"]].label
+            for email, nname, status, sdate, name in hit[1]:
+                info = {"status": status, "date": sdate, "list": label, "name": name}
+                if email:
+                    out["mail:" + email] = info
+                if nname:
+                    out["name:" + nname] = info
         return out
 
     def on_log(self, msg: str):
@@ -128,48 +197,73 @@ class State:
         with self.lock:
             self.phase, self.done, self.total = phase, done, total
 
-    def start(self, city: str, radius: float, broad: bool, find: bool) -> str:
+    def start(self, profile: str, place: dict) -> str:
         with self.lock:
             if self.running:
                 return "Es läuft schon eine Suche."
             self.running, self.error, self.finished_file = True, "", ""
-            self.logs, self.phase, self.done, self.total = [], "Ort suchen", 0, 1
+            self.logs, self.phase, self.done, self.total = [], "Vorbereiten", 0, 1
             self.stop.clear()
-        radius = max(0.5, min(radius, 100.0))
-        self.settings.update(city=city, radius=radius, broad=broad, find_websites=find)
+        if place["mode"] == "radius":
+            place["radius"] = max(0.5, min(place["radius"], 100.0))
+            self.settings.update(city=place["city"], radius=place["radius"])
+        if place["mode"] == "state":
+            self.settings["state"] = place["state"]
+        self.settings.update(profile=profile, mode=place["mode"])
         self.save_settings()
-        out = self.folder() / f"pflege_{pf.slugify(city)}_{radius:g}km.csv"
-        threading.Thread(target=self._run, args=(city, radius, out, broad, find), daemon=True).start()
+        out = self.folder() / f"{PROFILES[profile].file_prefix}_{pf.place_slug(place)}.csv"
+        self.current_file = str(out)
+        threading.Thread(target=self._run, args=(profile, place, out), daemon=True).start()
         return ""
 
-    def _run(self, city, radius, out, broad, find):
+    def _run(self, profile, place, out):
         err, done_file = "", ""
+        city = place.get("city", "")
+        st = self.settings
         try:
-            pf.run_search(city, radius, out, broad=broad, find_websites=find,
+            pf.run_search(profile, place, out, broad=st.get("broad", True), find_websites=st.get("find_websites", True),
+                          use_ads=st.get("use_ads", True), zeitarbeit=st.get("zeitarbeit", False),
                           delimiter=";", stop=self.stop)
             done_file = str(out)
+            if any("map queries failed" in line for line in self.logs):
+                err = ("Die Kartenserver von OpenStreetMap waren zeitweise überlastet, daher fehlen vielleicht "
+                       "einige Betriebe. Starte dieselbe Suche später noch einmal: Fehlendes wird ergänzt, "
+                       "alles andere geht schnell, weil es schon gespeichert ist.")
         except pf.Stopped:
-            err = "Suche gestoppt. Bereits gelesene Seiten sind gespeichert, der nächste Lauf geht schneller."
+            err = ("Suche gestoppt. Alles bisher Gefundene ist gespeichert. Starte dieselbe Suche erneut, "
+                   "dann geht es dort weiter, wo sie aufgehört hat.")
+            done_file = str(out) if out.exists() else ""
         except LookupError:
             err = f"„{city}“ wurde nicht gefunden. Bitte den Ortsnamen prüfen, z. B. „Bad Hersfeld“."
         except PermissionError:
             err = (f"Die Datei {out.name} ist noch geöffnet, wahrscheinlich in Excel. "
                    "Bitte schließen und die Suche erneut starten.")
         except RuntimeError as ex:
-            err = f"OpenStreetMap antwortet gerade nicht ({ex}). Bitte in ein paar Minuten erneut suchen."
+            err = (f"OpenStreetMap antwortet gerade nicht ({ex}). Bitte in ein paar Minuten erneut suchen; "
+                   "bereits Gefundenes bleibt erhalten.")
         except Exception as ex:  # anything else: show it instead of failing silently
             err = f"Unerwarteter Fehler: {type(ex).__name__}: {ex}"
         with self.lock:
             self.running, self.error, self.finished_file = False, err, done_file
+            self.current_file = ""
             if done_file:
                 self.settings["last_file"] = done_file
         self.save_settings()
 
     def snapshot(self) -> dict:
         with self.lock:
+            cur = self.current_file if self.current_file and Path(self.current_file).exists() else ""
             return {"running": self.running, "phase": self.phase, "done": self.done, "total": self.total,
                     "logs": self.logs[-200:], "error": self.error, "finished_file": self.finished_file,
-                    "settings": self.settings, "files": self.files()}
+                    "current_file": cur, "settings": self.settings, "files": self.files()}
+
+
+def static_info() -> dict:
+    return {"profiles": [{"key": p.key, "label": p.label, "title": p.title, "kind": p.kind,
+                          "evidence_label": p.evidence_label, "evidence_long": p.evidence_long,
+                          "mail_subject": p.mail_subject, "mail_body": p.mail_body}
+                         for p in PROFILES.values()],
+            "states": [[code, name] for code, (name, _) in STATES.items()]}
 
 
 STATE: State | None = None
@@ -240,17 +334,28 @@ class Handler(BaseHTTPRequestHandler):
         STATE.last_ping = time.time()
         if u.path == "/api/state":
             return self._json(STATE.snapshot())
+        if u.path == "/api/info":
+            return self._json(static_info())
         if u.path == "/api/results":
             path = Path(parse_qs(u.query).get("file", [""])[0])
             if path.suffix != ".csv" or not path.exists():
                 return self._json({"error": "Datei nicht gefunden."}, 404)
             try:
                 rows, _ = read_csv(path)
-            except OSError as ex:
+            except (OSError, csv.Error) as ex:
                 return self._json({"error": str(ex)}, 500)
-            STATE.settings["last_file"] = str(path)
-            STATE.save_settings()
-            return self._json({"file": str(path), "rows": rows})
+            if not STATE.running:
+                STATE.settings["last_file"] = str(path)
+                STATE.save_settings()
+            elsewhere = STATE.contacted(path)
+            rows = [norm_row(r) for r in rows]
+            for r in rows:
+                hit = (elsewhere.get("mail:" + (r.get("email") or "").lower()) if r.get("email") else None) \
+                    or elsewhere.get("name:" + pf.norm_name(r.get("name", "")))
+                if hit:
+                    r["elsewhere"] = f"{hit['list']}: {hit['status']}" + (f" ({hit['date']})" if hit["date"] else "")
+            return self._json({"file": str(path), "profile": profile_of(path) or "pflege",
+                               "mtime": path.stat().st_mtime, "rows": rows})
         return self._json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -262,22 +367,37 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ping":
             return self._json({"ok": True})
         if path == "/api/search":
-            city = str(b.get("city", "")).strip()
-            if not city:
-                return self._json({"error": "Bitte eine Stadt eingeben."}, 400)
-            try:
-                radius = float(str(b.get("radius", 10)).replace(",", "."))
-            except ValueError:
-                return self._json({"error": "Der Radius muss eine Zahl sein, z. B. 10."}, 400)
-            err = STATE.start(city, radius, bool(b.get("broad", True)), bool(b.get("find_websites", True)))
+            profile = str(b.get("profile", "pflege"))
+            if profile not in PROFILES:
+                return self._json({"error": "Unbekannter Bereich."}, 400)
+            mode = str(b.get("mode", "radius"))
+            if mode == "germany":
+                place = {"mode": "germany"}
+            elif mode == "state":
+                if b.get("state") not in STATES:
+                    return self._json({"error": "Bitte ein Bundesland wählen."}, 400)
+                place = {"mode": "state", "state": b["state"]}
+            else:
+                city = str(b.get("city", "")).strip()
+                if not city:
+                    return self._json({"error": "Bitte eine Stadt eingeben."}, 400)
+                try:
+                    radius = float(str(b.get("radius", 10)).replace(",", "."))
+                except ValueError:
+                    return self._json({"error": "Der Radius muss eine Zahl sein, z. B. 10."}, 400)
+                place = {"mode": "radius", "city": city, "radius": radius}
+            err = STATE.start(profile, place)
             return self._json({"error": err} if err else {"ok": True}, 409 if err else 200)
         if path == "/api/stop":
             STATE.stop.set()
             return self._json({"ok": True})
         if path == "/api/settings":
-            for k in ("broad", "find_websites"):
+            for k in ("broad", "find_websites", "use_ads", "zeitarbeit"):
                 if k in b:
                     STATE.settings[k] = bool(b[k])
+            for k in ("my_name", "profile", "mode", "state"):
+                if k in b:
+                    STATE.settings[k] = str(b[k])[:200]
             if b.get("folder"):
                 STATE.settings["folder"] = str(b["folder"])
             STATE.save_settings()
@@ -292,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._save_status(b)
         if path == "/api/open":
             return self._open(b)
+        if path == "/api/export":
+            return self._export(b)
         return self._json({"error": "not found"}, 404)
 
     def _save_status(self, b: dict):
@@ -303,13 +425,34 @@ class Handler(BaseHTTPRequestHandler):
         hit = [r for r in rows if r.get("osm_ids", "") == key_ids and r.get("name", "") == key_name]
         if not hit:
             return self._json({"error": "Eintrag nicht gefunden. Bitte die Liste neu laden."}, 404)
-        hit[0]["status"] = str(b.get("status", "")).strip()
+        row = hit[0]
+        if "status" in b:
+            new = str(b.get("status", "")).strip()[:200]
+            if new != row.get("status", ""):
+                row["status"] = new
+                row["status_date"] = date.today().isoformat() if new else ""
+        if "my_notes" in b:
+            row["my_notes"] = str(b.get("my_notes", "")).replace("\r", "").strip()[:4000]
         try:
             write_rows(path, rows, delim)
         except PermissionError:
             return self._json({"error": "Nicht gespeichert: Die Datei ist geöffnet, wahrscheinlich in Excel. "
                                         "Bitte schließen und erneut versuchen."}, 409)
-        return self._json({"ok": True})
+        return self._json({"ok": True, "status_date": row.get("status_date", "")})
+
+    def _export(self, b: dict):
+        """Save the rows currently shown (filtered) as their own CSV and open it."""
+        rows = [r for r in b.get("rows", []) if isinstance(r, dict)][:200000]
+        name = pf.slugify(str(b.get("name", "auswahl")))[:60] or "auswahl"
+        folder = STATE.folder() / "Exporte"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{name}_{time.strftime('%Y-%m-%d_%H%M')}.csv"
+        try:
+            write_rows(path, [{k: str(v) for k, v in r.items()} for r in rows], ";")
+        except OSError as ex:
+            return self._json({"error": f"Export fehlgeschlagen: {ex}"}, 500)
+        open_path(path)
+        return self._json({"ok": True, "file": str(path)})
 
     def _open(self, b: dict):
         kind, value = b.get("kind"), str(b.get("value", ""))
@@ -344,7 +487,7 @@ def find_edge() -> str | None:
 
 
 def open_window(url: str) -> subprocess.Popen | None:
-    if os.environ.get("PFLEGE_NO_WINDOW"):
+    if env("NO_WINDOW"):
         return None
     exe = find_edge()
     if exe:
@@ -377,11 +520,18 @@ def selftest(report: str) -> int:
                          headers={"User-Agent": pf.USER_AGENT})
         lines.append(f"HTTPS: {r.status_code}")
         ok &= r.status_code == 200
-        ok &= pf.classify({"amenity": "nursing_home", "name": "Haus Test"})[0] == "Pflegeheim"
-        ok &= pf.classify({"amenity": "bank", "name": "Sparkasse Klinikum"}) is None
+        ok &= PROFILES["pflege"].classify({"amenity": "nursing_home", "name": "Haus Test"})[0] == "Pflegeheim"
+        ok &= PROFILES["pflege"].classify({"amenity": "bank", "name": "Sparkasse Klinikum"}) is None
+        ok &= PROFILES["elektro-job"].classify({"craft": "electrician", "name": "Elektro Test"}) is not None
+        ok &= PROFILES["gastro"].classify({"tourism": "hotel", "name": "Hotel Test"}) is not None
+        lines.append(f"profiles: {ok}")
+        r = requests.get("https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v6/jobs",
+                         params={"was": "Elektroniker", "angebotsart": 4, "size": 1},
+                         headers={"X-API-Key": "jobboerse-jobsuche", "User-Agent": pf.USER_AGENT}, timeout=30)
+        lines.append(f"Arbeitsagentur: {r.status_code}")
         httpd, url = serve()
         html = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
-        ok &= "PflegeFinder" in html and TOKEN in html
+        ok &= "JobFinder" in html and TOKEN in html
         req = urllib.request.Request(url.split("?")[0] + "api/state", headers={"X-Token": TOKEN})
         st = json.loads(urllib.request.urlopen(req, timeout=10).read())
         ok &= "settings" in st
@@ -397,9 +547,9 @@ def selftest(report: str) -> int:
 def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--selftest":
         sys.exit(selftest(sys.argv[2]))
-    port = int(os.environ.get("PFLEGE_PORT", "0"))
+    port = int(env("PORT", "0"))
     httpd, url = serve(port)
-    if os.environ.get("PFLEGE_NO_WINDOW"):
+    if env("NO_WINDOW"):
         print(url, flush=True)
     win = open_window(url)
     started = time.time()
@@ -418,7 +568,7 @@ def main():
                 win = None   # launcher handed over to a running browser: fall back to pings
             else:
                 break        # app window closed
-        if win is None and not os.environ.get("PFLEGE_NO_WINDOW") and time.time() - STATE.last_ping > 300:
+        if win is None and not env("NO_WINDOW") and time.time() - STATE.last_ping > 300:
             break   # browser tab closed (no ping for 5 minutes)
     STATE.stop.set()
     httpd.shutdown()

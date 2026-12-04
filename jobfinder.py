@@ -1,22 +1,29 @@
 #!/usr/bin/env python3
 """
-pflege_finder.py - find possible employers for an Ausbildung als
-Pflegefachmann/Pflegefachfrau (generalistische Pflegeausbildung) around a
-German city, for Initiativbewerbungen.
+jobfinder.py - find employers to apply to (Initiativbewerbung or open ad) in
+Germany, for four searches ("profiles", see profiles.py):
+
+  pflege              Ausbildung Pflegefachmann/-frau
+  elektro-ausbildung  Ausbildung Elektroniker/in (all specialties)
+  elektro-job         job as Elektroniker/in
+  gastro              Ausbildung Fachkraft für Restaurants und Veranstaltungsgastronomie
+
+Where: a radius around a city, one Bundesland, or all of Germany.
 
 Pipeline
-  1. Ask for a city and a radius (or take --city / --radius).
-  2. Geocode the city with Nominatim, then query OpenStreetMap through the
-     Overpass API for hospitals, nursing homes, assisted living and
-     ambulante Pflegedienste. All API answers are cached on disk and the
-     APIs' rate limits are respected.
-  3. Remove duplicates (same facility mapped twice, node + building, ...).
-  4. Visit each employer's own website (start page, Impressum, Kontakt,
+  1. OpenStreetMap (Overpass API) for matching businesses, plus current ads
+     from the Arbeitsagentur job search. Rate limits are respected and every
+     answer is cached on disk.
+  2. Remove duplicates and merge ads into the businesses they belong to.
+  3. Visit each employer's own website (start page, Impressum, Kontakt,
      Karriere, Ausbildung) and record the published e-mail, a contact
-     person and whether they mention training Pflegefachleute - each with
-     the URL it was found on. E-mails are only ever copied from the site,
-     never guessed or built from a pattern.
-  5. Write a CSV. Values in the "status" column are kept on later runs.
+     person, evidence that they train / hire for the profession, and hints
+     that international applicants are welcome or housing is offered -
+     each with the URL it was found on. E-mails are only ever copied from
+     the site or the ad, never guessed.
+  4. Write a CSV, saved while the search runs. Your status, status date and
+     notes are kept on later runs, and a repeated search continues where the
+     last one stopped (employers already read are not read again).
 
 Only the standard library plus requests and beautifulsoup4 are needed.
 """
@@ -44,11 +51,15 @@ from pathlib import Path
 import requests
 from bs4 import BeautifulSoup
 
+import arbeitsagentur as ba
+from profiles import (HOUSING_RE, PROFILES, international_flag, STATES, Profile, find_evidence,
+                      find_flag)
+
 # --------------------------------------------------------------------------
 # configuration
 # --------------------------------------------------------------------------
 
-USER_AGENT = "PflegeAusbildungFinder/1.0 (research tool for job applications; python-requests)"
+USER_AGENT = "JobFinder/2.0 (research tool for job applications; python-requests)"
 
 OVERPASS_ENDPOINTS = [
     "https://overpass-api.de/api/interpreter",
@@ -61,11 +72,18 @@ NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 def _default_cache_dir() -> Path:
     if getattr(sys, "frozen", False):   # packaged .exe: keep the cache in the user profile
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")
-        return Path(base) / "PflegeFinder" / "cache"
+        new, old = Path(base) / "JobFinder" / "cache", Path(base) / "PflegeFinder" / "cache"
+        if old.is_dir() and not new.exists():   # keep what the old PflegeFinder app already read
+            try:
+                new.parent.mkdir(parents=True, exist_ok=True)
+                old.rename(new)
+            except OSError:
+                pass
+        return new
     return Path(__file__).with_name(".cache")
 
 
-CACHE_DIR = Path(os.environ.get("PFLEGE_CACHE", _default_cache_dir()))
+CACHE_DIR = Path(os.environ.get("JOBFINDER_CACHE", _default_cache_dir()))
 API_CACHE_TTL = 7 * 24 * 3600      # Overpass / Nominatim answers
 HTTP_CACHE_TTL = 14 * 24 * 3600    # employer web pages
 
@@ -75,10 +93,16 @@ MAX_PAGES_PER_SITE = 10
 MAX_BYTES = 3_000_000
 
 CSV_FIELDS = [
-    "name", "type", "address", "website", "email", "contact", "trains", "status",
-    "match", "email_source", "contact_source", "trains_source", "trains_evidence",
+    "name", "type", "address", "website", "email", "contact", "evidence", "status",
+    "status_date", "my_notes", "score",
+    "ad_title", "ad_url", "ad_start", "ad_count",
+    "international", "housing",
+    "match", "email_source", "contact_source", "evidence_source", "evidence_text",
+    "international_source", "housing_source",
     "website_source", "other_emails", "osm_email", "phone", "notes", "osm_ids", "lat", "lon",
 ]
+USER_FIELDS = ("status", "status_date", "my_notes")   # yours: kept on every run
+RESULT_VERSION = 4   # bump when website extraction changes, so cached results are re-read
 
 # --------------------------------------------------------------------------
 # small helpers
@@ -220,7 +244,7 @@ class OSMClient:
         self.cache.put("nominatim", key, res)
         return res or None
 
-    def overpass(self, query: str) -> dict:
+    def overpass(self, query: str, attempts: int = 3) -> dict:
         key = re.sub(r"\s+", " ", query.strip())
         if not self.refresh:
             hit = self.cache.get("overpass", key, API_CACHE_TTL)
@@ -228,7 +252,7 @@ class OSMClient:
                 log("Overpass: using cached result")
                 return hit
         last_err = None
-        for attempt in range(3):
+        for attempt in range(attempts):
             for ep in OVERPASS_ENDPOINTS:
                 try:
                     log(f"Overpass: querying {urllib.parse.urlparse(ep).netloc} ...")
@@ -251,181 +275,56 @@ class OSMClient:
                     log(f"Overpass: {r.status_code} from {ep}, pausing {pause}s")
                     time.sleep(pause)
                 last_err = f"{ep}: HTTP {r.status_code}"
-            time.sleep(15 * (attempt + 1))
+            if attempt + 1 < attempts:
+                time.sleep(15 * (attempt + 1))
         raise RuntimeError(f"All Overpass endpoints failed (last: {last_err})")
 
 
-AMBULANT_NAME_RE = (
-    "Pflegedienst|Sozialstation|Diakoniestation|Krankenpflege|ambulante Pflege|"
-    "Ambulanter Dienst|Pflegeteam|Hauskrankenpflege|Pflegestation|Seniorenpflege|"
-    "Intensivpflege|Heimbeatmung|Pflege daheim|Pflege zu Hause|Pflegeservice"
-)
-# --broad (default): names of facilities that may be mapped without a usable tag
-BROAD_NAME_RE = (
-    "Altenheim|Altenpflege|Altenzentrum|Altersheim|Seniorenheim|Seniorenzentrum|Seniorenresidenz|"
-    "Seniorenstift|Seniorenwohn|Seniorenhaus|Seniorendomizil|Seniorenpark|Pflegeheim|Pflegezentrum|"
-    "Pflegeeinrichtung|Pflegewohn|Pflegehaus|Pflegestift|Wohnstift|Hospiz|Tagespflege|Kurzzeitpflege|"
-    "Klinik|Krankenhaus|Spital|Rehazentrum|Reha-Zentrum|Rehabilitationszentrum|Wohnpflege|Pflegeheimat"
-)
-# never employers for this Ausbildung, even if the name matches
-NAME_EXCLUDE_RE = re.compile(
-    r"tierklinik|tierarzt|kleintier|pferdeklinik|zahn|kieferorthop|schönheit|beauty|kosmetik|"
-    r"haarklinik|autoklinik|kfz|fahrrad|handy|computer|puppen|sanitätshaus|rehatechnik|reha-technik|"
-    r"rehasport|reha-sport|orthopädie-?technik|physiotherap|ergotherap|logopäd|apotheke|"
-    r"parkplatz|parkhaus|haltestelle|kita\b|kindergarten|kindertages|grundschule|gymnasium|"
-    r"jugendhilfe|kinderheim|klinikstra|krankenhausstra|klinikweg|hotel|restaurant|café|cafe\b|"
-    r"friedhof|kapelle|kirche\b|sparkasse|volksbank|bank\b|geldautomat|feuerwehr|polizei|forschung|"
-    r"labor\b|hörsaal|mensa|hospital|car ästhetik|fahrzeug|aufbereitung|\bmvz\b|ärztehaus|"
-    r"praxis\b|praxisgemeinschaft|augenlaser|laserzentrum|radiolog|nuklearmed|werkstätte|werkstatt|"
-    r"druckerei|begegnungsstätte|altentagesstätte|seniorentreff|\btreff\b|"
-    r"\bauto|car[- ]?(?:cosmetic|care|clean)|fahrzeugpflege|textilpflege|hautpflege|fußpflege|"
-    r"nagelpflege|tierpflege|hundepflege|pferdepflege|gartenpflege|grabpflege|gebäudepflege|"
-    r"baumpflege|landschaftspflege|denkmalpflege|rasenpflege|bodenpflege",
-    re.I)
-NOT_ELDERLY = {"child", "children", "juvenile", "youth", "orphan", "family", "migrant", "refugee",
-               "homeless", "drug_addicted", "victim"}
+def place_label(place: dict) -> str:
+    if place["mode"] == "germany":
+        return "ganz Deutschland"
+    if place["mode"] == "state":
+        return STATES[place["state"]][0]
+    return f"{place['radius']:g} km um {place['city']}"
 
 
-def build_queries(lat: float, lon: float, radius_m: int, broad: bool) -> list[tuple[str, str]]:
-    """Return (label, query) pairs. Tag query and name query are separate so that a
-    slow name search on a big radius cannot cost the tag results."""
-    a = f"(around:{radius_m},{lat:.6f},{lon:.6f})"
-    tag_filters = [
-        '["amenity"="hospital"]', '["amenity"="nursing_home"]',
-        '["social_facility"="nursing_home"]', '["social_facility"="assisted_living"]',
-        '["social_facility"="ambulatory_care"]', '["social_facility"="outreach"]',
-        '["healthcare"="nurse"]', '["healthcare"="home_care"]', '["healthcare"="nursing"]',
-    ]
-    if broad:
-        tag_filters += [
-            '["healthcare"="hospital"]', '["amenity"="clinic"]', '["healthcare"="clinic"]',
-            '["healthcare"="rehabilitation"]', '["healthcare"="hospice"]', '["amenity"="hospice"]',
-            '["social_facility"="hospice"]', '["social_facility"="day_care"]',
-            '["social_facility"="group_home"]', '["social_facility:for"="senior"]',
-            '["social_facility:for"="disabled"]', '["social_facility:for"="mental_health"]',
-            '["social_facility:for"="ill"]',
-        ]
-    body = "\n".join(f"  nwr{a}{f};" for f in tag_filters)
-    queries = [("tags", f"[out:json][timeout:240];\n(\n{body}\n);\nout center tags;\n")]
-    name_re = AMBULANT_NAME_RE + ("|" + BROAD_NAME_RE if broad else "")
-    queries.append(("names", f'[out:json][timeout:240];\n(\n  nwr{a}["name"~"{name_re}",i];\n'
-                             f'  nwr{a}["operator"~"{AMBULANT_NAME_RE}",i]["amenity"];\n);\nout center tags;\n'))
-    return queries
+def place_slug(place: dict) -> str:
+    if place["mode"] == "germany":
+        return "deutschland"
+    if place["mode"] == "state":
+        return slugify(STATES[place["state"]][0])
+    return f"{slugify(place['city'])}_{place['radius']:g}km"
 
 
-_AMB_RE = re.compile(AMBULANT_NAME_RE, re.I)
-_BROAD_RE = re.compile(BROAD_NAME_RE, re.I)
-_NOT_A_PLACE = ("highway", "railway", "public_transport", "route", "boundary", "landuse", "natural",
-                "waterway", "place")
-_IRRELEVANT_HC = {"pharmacy", "doctor", "dentist", "physiotherapist", "optometrist", "psychotherapist",
-                  "laboratory", "blood_donation", "sample_collection", "speech_therapist",
-                  "occupational_therapist", "podiatrist", "alternative", "audiologist"}
-_BUSINESS_KEYS = ("amenity", "office", "healthcare", "social_facility", "addr:street", "website",
-                  "contact:website", "building", "phone", "contact:phone")
-# a name match in the broad search must also carry a care-type tag (a bank or
-# bus stop called "Klinikum" must not get in)
-_CARE_AMENITY = {"hospital", "clinic", "nursing_home", "social_facility", "hospice", "social_centre"}
-_NOT_CARE_SF = {"workshop", "food_bank", "soup_kitchen", "shelter", "clothing_bank", "dairy_kitchen"}
-_SENIOR_CARE_NAME = re.compile(r"senior|alten|pflege|demenz|betreut|wohngemeinschaft|\bwg\b", re.I)
-_SCHOOL_NAME = re.compile(r"schule|akademie|bildungszentrum|bildungsinstitut|campus", re.I)
-
-
-def classify(tags: dict, broad: bool = True) -> tuple[str, str] | None:
-    """Return (employer type, match reason), or None if not relevant.
-    The reason starts with 'core:' (the tags asked for) or 'broad:' (extra rules)."""
-    if any(k in tags for k in _NOT_A_PLACE):
-        return None
-    if tags.get("disused") == "yes" or tags.get("abandoned") == "yes" or "disused:amenity" in tags:
-        return None
-    name = tags.get("name", "") or tags.get("operator", "")
-    if NAME_EXCLUDE_RE.search(name):
-        return None
-    am = tags.get("amenity", "")
-    sf = tags.get("social_facility", "")
-    hc = tags.get("healthcare", "")
-    sf_for = set(re.split(r"[;, ]+", tags.get("social_facility:for", "").lower())) - {""}
-    if hc in _IRRELEVANT_HC or am in ("pharmacy", "doctors", "dentist", "parking", "school", "kindergarten"):
-        return None
-    if sf in _NOT_CARE_SF:
-        return None
-
-    # --- the tags you asked for ---------------------------------------------
-    if am == "hospital":
-        return "Krankenhaus", "core: amenity=hospital"
-    if am == "nursing_home":
-        return "Pflegeheim", "core: amenity=nursing_home"
-    if sf == "nursing_home":
-        return "Pflegeheim", "core: social_facility=nursing_home"
-    if sf == "ambulatory_care":
-        return "Ambulanter Pflegedienst", "core: social_facility=ambulatory_care"
-    if hc in ("nurse", "home_care", "nursing"):
-        return "Ambulanter Pflegedienst", f"core: healthcare={hc}"
-    if sf == "outreach" and _AMB_RE.search(name):
-        return "Ambulanter Pflegedienst", "core: social_facility=outreach + care name"
-    if sf == "assisted_living":
-        return "Betreutes Wohnen", "core: social_facility=assisted_living"
-    if _AMB_RE.search(name) and any(k in tags for k in _BUSINESS_KEYS):
-        return "Ambulanter Pflegedienst", f"core: name~{_AMB_RE.search(name).group(0)}"
-    if not broad:
-        return None
-
-    # --- broad search ------------------------------------------------------
-    if _SCHOOL_NAME.search(name):
-        # Pflegeschulen are not the Ausbildungsbetrieb, but know who trains
-        if _SENIOR_CARE_NAME.search(name) or re.search(r"kranken|gesundheit", name, re.I):
-            return "Pflegeschule (kein Arbeitgeber)", "broad: Pflegeschule"
-        return None
-    if hc == "hospital":
-        return "Krankenhaus", "broad: healthcare=hospital"
-    if hc == "rehabilitation":
-        return "Rehaklinik", "broad: healthcare=rehabilitation"
-    if "hospice" in (hc, am, sf):
-        return "Hospiz", "broad: hospice"
-    if am == "clinic" or hc == "clinic":
-        typ = "Rehaklinik" if re.search(r"reha", name, re.I) else "Klinik"
-        return typ, f"broad: {'amenity' if am == 'clinic' else 'healthcare'}=clinic"
-    if sf_for & NOT_ELDERLY and not (sf_for & {"senior", "disabled", "ill", "mental_health"}):
-        return None
-    senior = "senior" in sf_for or bool(_SENIOR_CARE_NAME.search(name))
-    if sf == "day_care":
-        # Tagespflege is a teilstationäre Pflegeeinrichtung; other day centres are not
-        if senior or not sf_for:
-            return "Tagespflege", "broad: social_facility=day_care"
-        return None
-    if sf == "group_home":
-        # only care/senior group homes; Eingliederungshilfe alone cannot be Ausbildungsbetrieb
-        if senior or sf_for & {"ill"}:
-            return "Pflege-Wohngemeinschaft", "broad: social_facility=group_home (senior/care)"
-        return None
-    if "senior" in sf_for and (am == "social_facility" or sf):
-        return "Senioreneinrichtung", "broad: social_facility:for=senior"
-    m = _BROAD_RE.search(name)
-    care_tagged = am in _CARE_AMENITY or (hc and hc not in _IRRELEVANT_HC) or sf or \
-        tags.get("office") in ("association", "ngo", "company", "charity", "healthcare") or \
-        tags.get("building") in ("hospital", "nursing_home", "retirement_home")
-    if m and care_tagged and not tags.get("building:part"):
-        word = m.group(0).lower()
-        if "hospiz" in word:
-            typ = "Hospiz"
-        elif "tagespflege" in word:
-            typ = "Tagespflege"
-        elif re.search(r"klinik|krankenhaus|spital", word):
-            typ = "Klinik"
-        elif "reha" in word:
-            typ = "Rehaklinik"
-        else:
-            typ = "Pflegeheim"
-        return typ, f"broad: name~{m.group(0)}"
-    return None
+def build_queries(profile: Profile, place: dict, broad: bool) -> list[tuple[str, str]]:
+    """(label, query) pairs. For one Bundesland or all of Germany the search is
+    split by Bundesland so each query stays small enough for the public servers."""
+    filters = profile.tag_filters + (profile.broad_tag_filters if broad else [])
+    name_re = profile.name_re + ("|" + profile.broad_name_re if broad and profile.broad_name_re else "")
+    if place["mode"] == "radius":
+        areas = [("", f"(around:{int(place['radius'] * 1000)},{place['lat']:.6f},{place['lon']:.6f})")]
+    else:
+        codes = list(STATES) if place["mode"] == "germany" else [place["state"]]
+        areas = [(c, "(area.a)") for c in codes]
+    out = []
+    for code, sel in areas:
+        head = f'[out:json][timeout:300][maxsize:536870912];\n'
+        if code:
+            head += f'area["ISO3166-2"="{code}"]["admin_level"="4"]->.a;\n'
+        body = "\n".join(f"  nwr{sel}{f};" for f in filters)
+        label = f"tags {code}".strip()
+        out.append((label, f"{head}(\n{body}\n);\nout center tags;\n"))
+        if name_re:
+            out.append((f"names {code}".strip(),
+                        f'{head}(\n  nwr{sel}["name"~"{name_re}",i];\n);\nout center tags;\n'))
+    return out
 
 
 # --------------------------------------------------------------------------
 # employers + dedupe
 # --------------------------------------------------------------------------
 
-TYPE_RANK = {"Krankenhaus": 0, "Pflegeheim": 1, "Ambulanter Pflegedienst": 2, "Klinik": 3,
-             "Rehaklinik": 4, "Hospiz": 5, "Tagespflege": 6, "Pflege-Wohngemeinschaft": 7,
-             "Betreutes Wohnen": 8, "Senioreneinrichtung": 9, "Pflegeschule (kein Arbeitgeber)": 10}
+TYPE_RANK: dict = {}   # set per search from the profile (lower = applied to first)
 
 
 @dataclass
@@ -447,9 +346,14 @@ class Employer:
     other_emails: str = ""
     contact: str = ""
     contact_source: str = ""
-    trains: str = "unknown"
-    trains_source: str = ""
-    trains_evidence: str = ""
+    evidence: str = "unknown"
+    evidence_source: str = ""
+    evidence_text: str = ""
+    international: str = ""
+    international_source: str = ""
+    housing: str = ""
+    housing_source: str = ""
+    ads: list = field(default_factory=list)      # Arbeitsagentur ads of this employer
     notes: list = field(default_factory=list)
 
 
@@ -467,11 +371,11 @@ def website_from_tags(t: dict) -> tuple[str, str]:
     return "", ""
 
 
-def elements_to_employers(elements: list, broad: bool) -> list[Employer]:
+def elements_to_employers(elements: list, broad: bool, profile: Profile) -> list[Employer]:
     out = []
     for el in elements:
         tags = el.get("tags") or {}
-        hit = classify(tags, broad)
+        hit = profile.classify(tags, broad)
         if not hit:
             continue
         typ, reason = hit
@@ -532,8 +436,23 @@ def dedupe(emps: list[Employer]) -> list[Employer]:
 
     names = [norm_name(e.name) for e in emps]
     sites = [_site_key(e.website) for e in emps]
-    for i in range(n):
-        for j in range(i + 1, n):
+    # only compare places in the same or a neighbouring ~1.6 km grid cell
+    cell = lambda e: (int(e.lat // 0.015), int(e.lon // 0.022))
+    grid: dict[tuple, list[int]] = {}
+    for i, e in enumerate(emps):
+        grid.setdefault(cell(e), []).append(i)
+
+    def pairs():
+        for i, e in enumerate(emps):
+            cy, cx = cell(e)
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    for j in grid.get((cy + dy, cx + dx), ()):
+                        if j > i:
+                            yield i, j
+
+    for i, j in pairs():
+        if True:
             d = haversine_m(emps[i].lat, emps[i].lon, emps[j].lat, emps[j].lon)
             if d > 1500:
                 continue
@@ -565,6 +484,7 @@ def dedupe(emps: list[Employer]) -> list[Employer]:
             if not base.website and other.website:
                 base.website, base.website_source = other.website, other.website_source
             base.osm_email = base.osm_email or other.osm_email
+            base.ads += other.ads
             for k, v in other.tags.items():
                 base.tags.setdefault(k, v)
             base.address = base.address or other.address
@@ -681,22 +601,12 @@ BAD_EMAIL_END = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js"
 BAD_EMAIL_DOM = ("example.", "sentry", "wixpress", "domain.", "email.de", "beispiel", "muster")
 
 LINK_KEYWORDS = [
-    (r"ausbildung|azubi|pflegeschule|generalistik|pflegefach", 10),
-    (r"karriere|jobs?\b|stellen|bewerb|arbeiten-bei|mitarbeit|personal", 8),
+    (r"ausbildung|azubi|pflegeschule|generalistik|pflegefach|lehrstelle|nachwuchs|schüler", 10),
+    (r"karriere|jobs?\b|stellen|bewerb|arbeiten-bei|mitarbeit|personal|team-werden|wir-suchen", 8),
     (r"impressum|imprint", 7),
     (r"kontakt|contact|ansprechpartner|team", 5),
 ]
 FALLBACK_PATHS = ["/impressum", "/kontakt", "/karriere", "/ausbildung"]
-
-# "Pflegefachkraft" alone is a job title for already trained staff, so it only
-# counts as "Ausbildung zur Pflegefachkraft"; bare "Pflegeausbildung" is often
-# just a menu entry, so every term also needs a separate training word nearby.
-TRAIN_TERM = (r"pflegefach\s*-?\s*(?:mann|frau|leute|person|männer|frauen)"
-              r"|generalistisch\w*\s+(?:pflege)?ausbildung|generalistik"
-              r"|ausbildung\w*[^.]{0,40}?\bpflegefachkraft\b(?!\w*\s*(?:m/w|w/m))")
-TRAIN_CONTEXT = r"ausbildung|azubi|auszubildend|ausbildungsplatz|ausbildungsstart|ausbildungsbeginn|lehrstelle|pflegeschule|berufsfachschule"
-TRAIN_RE = re.compile(TRAIN_TERM, re.I)
-TRAIN_CTX_RE = re.compile(TRAIN_CONTEXT, re.I)
 
 ROLE_WORDS = [
     ("Praxisanleitung", r"praxisanleit\w*"),
@@ -704,6 +614,10 @@ ROLE_WORDS = [
     ("Pflegedienstleitung", r"pflegedienstleit\w*|\bpdl\b"),
     ("Personalabteilung", r"personal(?:abteilung|leitung|leiter\w*|referent\w*|wesen|management)|recruit\w*|human resources"),
     ("Einrichtungsleitung", r"einrichtungsleit\w*|heimleit\w*|hausleit\w*|standortleit\w*"),
+    ("Betriebsleitung", r"betriebsleit\w*|niederlassungsleit\w*|elektromeister\w*|projektleit\w*|"
+                        r"bauleit\w*|technische\w* leit\w*"),
+    ("Hotel-/Restaurantleitung", r"hoteldirekt\w*|hotelleit\w*|restaurantleit\w*|f&b|food\s*(?:&|and)\s*beverage|"
+                                 r"bankettleit\w*|küchenchef\w*|direktor(?:in)?\b|betreiber\w*"),
     ("Ansprechpartner", r"ansprechpart\w*|ihr\w*\s+kontakt|bewerbungen\s+(?:bitte\s+)?an"),
     ("Pflegedirektion", r"pflegedirekt\w*"),
     ("Geschäftsführung", r"geschäftsführ\w*|vorstand|inhaber\w*"),
@@ -819,22 +733,6 @@ def page_kind(url: str, link_text: str = "") -> str:
     return "start"
 
 
-def find_trains(text: str) -> str:
-    """Return a short evidence snippet if the page mentions training Pflegefachleute."""
-    for m in TRAIN_RE.finditer(text):
-        lo, hi = max(0, m.start() - 150), min(len(text), m.end() + 150)
-        window = text[lo:m.start()] + " | " + text[m.end():hi]
-        term = m.group(0).lower()
-        # "abgeschlossene Ausbildung als Pflegefachkraft" is a hiring requirement
-        if re.search(r"abgeschlossen|voraussetzung|examiniert|qualifikation als|erfolgreich", text[max(0, m.start() - 60):m.end()], re.I):
-            continue
-        strong = term.startswith("ausbildung") or "generalist" in term
-        if strong or TRAIN_CTX_RE.search(window):
-            snip = text[max(0, m.start() - 90):m.end() + 90].replace("\n", " ")
-            return re.sub(r"\s+", " ", snip).strip()
-    return ""
-
-
 def find_contacts(text: str) -> list[tuple[int, str]]:
     """Return (priority, 'Name (Rolle)') candidates found near role words."""
     results = []
@@ -909,15 +807,20 @@ DOMAIN_GENERIC = {
 }
 
 
+DOMAIN_GENERIC_EXTRA: set = set()   # set per search from the profile
+DOMAIN_PREFIXES: list = ["pflegedienst", "pflege"]
+
+
 def domain_candidates(name: str, city: str) -> list[str]:
     words = [w for w in norm_name(name).split() if w not in DOMAIN_STOP]
-    distinct = [w for w in words if w not in DOMAIN_GENERIC and len(w) >= 3 and not w.isdigit()]
+    generic_all = DOMAIN_GENERIC | DOMAIN_GENERIC_EXTRA
+    distinct = [w for w in words if w not in generic_all and len(w) >= 3 and not w.isdigit()]
     if not distinct:
         return []          # e.g. just "Diakoniestation": any hit would be someone else's site
-    generic = [w for w in words if w in DOMAIN_GENERIC]
+    generic = [w for w in words if w in generic_all]
     d = distinct[:3]
     cands = ["-".join(words[:5]), "".join(words[:5]), "-".join(d), "".join(d)]
-    for g in (generic[:1] or []) + ["pflegedienst", "pflege"]:
+    for g in (generic[:1] or []) + DOMAIN_PREFIXES:
         cands += [f"{g}-{'-'.join(d)}", f"{g}{''.join(d)}", f"{'-'.join(d)}-{g}"]
     c = norm_name(city).replace(" ", "-")
     if c:
@@ -977,7 +880,7 @@ class WebsiteFinder:
         the start page or the Impressum/Kontakt page."""
         pc = emp.tags.get("addr:postcode", "").strip()
         street = _norm_text(emp.tags.get("addr:street", "")).strip()
-        distinct = [w for w in norm_name(emp.name).split() if w not in DOMAIN_GENERIC
+        distinct = [w for w in norm_name(emp.name).split() if w not in DOMAIN_GENERIC | DOMAIN_GENERIC_EXTRA
                     and w not in DOMAIN_STOP and len(w) >= 3]
         phone = re.sub(r"\D", "", emp.phone.split(";")[0])[-8:]
         if not (pc and (street or distinct)) and len(phone) < 7:
@@ -1043,7 +946,7 @@ class WebsiteFinder:
         emp.notes.append("no website found (OSM, Wikidata, domain check)")
 
 
-def crawl_employer(emp: Employer, fetcher: Fetcher) -> None:
+def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
     if not emp.website:
         emp.notes.append("no website in OSM")
         return
@@ -1114,10 +1017,20 @@ def crawl_employer(emp: Employer, fetcher: Fetcher) -> None:
         for prio, c in find_contacts(text):
             contacts.append((prio, kind_bonus, c, src))
 
-        if emp.trains != "yes":
-            ev = find_trains(text)
+        if emp.evidence != "yes":
+            ev = find_evidence(text, profile.evidence)
             if ev:
-                emp.trains, emp.trains_source, emp.trains_evidence = "yes", src, ev[:240]
+                emp.evidence, emp.evidence_source, emp.evidence_text = "yes", src, ev[:240]
+        if not emp.international or not emp.international.startswith("nein"):
+            fl = international_flag(text)
+            if fl and emp.international and not fl.startswith("nein"):
+                fl = ""
+            if fl:
+                emp.international, emp.international_source = fl[:200], src
+        if not emp.housing:
+            fl = find_flag(text, HOUSING_RE)
+            if fl:
+                emp.housing, emp.housing_source = fl[:200], src
 
         for sc, u, t in links:
             if u.rstrip("/").lower() not in visited:
@@ -1133,34 +1046,34 @@ def crawl_employer(emp: Employer, fetcher: Fetcher) -> None:
     if emails:
         ranked = sorted(emails.items(), key=lambda kv: -kv[1][0])
         best, (score, src) = ranked[0]
-        if score > -30:
+        if score > -30 and not emp.email:
             emp.email, emp.email_source = best, src
         emp.other_emails = " ".join(e for e, _ in ranked[1:6])
-    if contacts:
+    if contacts and not emp.contact:
         contacts.sort(key=lambda c: (c[0], c[1]))
         emp.contact, emp.contact_source = contacts[0][2], contacts[0][3]
     emp.notes.append(f"{pages} pages checked")
 
 
 # --------------------------------------------------------------------------
-# CSV with status preservation
+# CSV: your status, status date and notes are kept on every run
 # --------------------------------------------------------------------------
 
-def row_key(row: dict) -> str:
-    return (row.get("osm_ids") or "").split(" ")[0] or norm_name(row.get("name", "")) + "|" + row.get("address", "")
+def read_rows(path: Path) -> tuple[list[dict], str]:
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        sample = f.read(4096)
+        f.seek(0)
+        try:
+            delim = csv.Sniffer().sniff(sample, delimiters=",;\t").delimiter
+        except csv.Error:
+            delim = ";"
+        return list(csv.DictReader(f, delimiter=delim)), delim
 
 
 def load_existing(path: Path) -> dict[str, dict]:
     if not path.exists():
         return {}
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        sample = f.read(4096)
-        f.seek(0)
-        try:
-            dialect = csv.Sniffer().sniff(sample, delimiters=",;\t")
-        except csv.Error:
-            dialect = csv.excel
-        rows = list(csv.DictReader(f, dialect=dialect))
+    rows, _ = read_rows(path)
     old = {}
     for r in rows:
         for oid in (r.get("osm_ids") or "").split():
@@ -1169,15 +1082,52 @@ def load_existing(path: Path) -> dict[str, dict]:
     return old
 
 
+APPLY_LOCAL = re.compile(r"bewerb|karriere|jobs?$|^job|personal|ausbildung|azubi|recruit|^hr$|stellen")
+
+
+def score_employer(e: Employer) -> int:
+    """How promising this employer is to write to (higher first)."""
+    s = 0
+    if e.evidence == "yes":
+        s += 4
+    if e.ads:
+        s += 4
+    if e.email:
+        s += 3
+        if APPLY_LOCAL.search(e.email.split("@")[0]):
+            s += 1
+    if e.contact:
+        s += 1
+    if e.international.startswith("nein"):
+        s -= 3
+    elif e.international:
+        s += 2
+    if e.housing:
+        s += 1
+    if any(m.startswith("core") or m.startswith("ad") for m in e.match):
+        s += 1
+    if "kein Arbeitgeber" in e.type:
+        s -= 6
+    if any("Zeitarbeit" in n or "Personalvermittlung" in n for n in e.notes):
+        s -= 2
+    return s
+
+
 def employer_to_row(e: Employer) -> dict:
+    ad = e.ads[0] if e.ads else {}
     return {
         "name": e.name, "type": e.type, "address": e.address, "website": e.website,
-        "email": e.email, "contact": e.contact, "trains": e.trains, "status": "",
+        "email": e.email, "contact": e.contact, "evidence": e.evidence, "status": "",
+        "status_date": "", "my_notes": "", "score": str(score_employer(e)),
+        "ad_title": ad.get("title", ""), "ad_url": ad.get("url", ""), "ad_start": ad.get("start", ""),
+        "ad_count": str(len(e.ads)) if e.ads else "",
+        "international": e.international, "housing": e.housing,
         "match": " | ".join(e.match), "website_source": e.website_source, "osm_email": e.osm_email,
         "email_source": e.email_source, "contact_source": e.contact_source,
-        "trains_source": e.trains_source, "trains_evidence": e.trains_evidence,
-        "other_emails": e.other_emails, "phone": e.phone, "notes": "; ".join(e.notes),
-        "osm_ids": " ".join(e.osm_ids), "lat": f"{e.lat:.6f}", "lon": f"{e.lon:.6f}",
+        "evidence_source": e.evidence_source, "evidence_text": e.evidence_text,
+        "international_source": e.international_source, "housing_source": e.housing_source,
+        "other_emails": e.other_emails, "phone": e.phone, "notes": "; ".join(dict.fromkeys(e.notes)),
+        "osm_ids": " ".join(e.osm_ids), "lat": f"{e.lat:.6f}" if e.lat else "", "lon": f"{e.lon:.6f}" if e.lon else "",
     }
 
 
@@ -1191,14 +1141,15 @@ def write_csv(path: Path, emps: list[Employer], delimiter: str) -> list[dict]:
             prev = prev or old.get(oid)
         prev = prev or old.get("name|" + norm_name(e.name) + "|" + e.address)
         if prev is not None:
-            row["status"] = prev.get("status", "")
+            for k in USER_FIELDS:
+                row[k] = prev.get(k, "")
             used_old.add(id(prev))
         rows.append(row)
-    # keep rows from earlier runs that this run did not return (other radius,
-    # removed from OSM, ...) if you gave them a status, so no status is ever lost
+    # keep rows from earlier runs that this run did not return, if you gave
+    # them a status or a note, so nothing of yours is ever lost
     seen = set()
     for r in old.values():
-        if id(r) in used_old or id(r) in seen or not (r.get("status") or "").strip():
+        if id(r) in used_old or id(r) in seen or not any((r.get(k) or "").strip() for k in USER_FIELDS):
             continue
         seen.add(id(r))
         r = {k: r.get(k, "") for k in CSV_FIELDS}
@@ -1206,8 +1157,8 @@ def write_csv(path: Path, emps: list[Employer], delimiter: str) -> list[dict]:
             r["notes"] = (r["notes"] + "; not in latest run").strip("; ")
         rows.append(r)
 
-    rows.sort(key=lambda r: (r["trains"] != "yes", not r["email"], not r["match"].startswith("core"),
-                             TYPE_RANK.get(r["type"], 99), r["name"].lower()))
+    rows.sort(key=lambda r: (-int(r.get("score") or 0), TYPE_RANK.get(r["type"], 99), r["name"].lower()))
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=CSV_FIELDS, delimiter=delimiter, extrasaction="ignore")
@@ -1215,6 +1166,190 @@ def write_csv(path: Path, emps: list[Employer], delimiter: str) -> list[dict]:
         w.writerows(rows)
     tmp.replace(path)
     return rows
+
+
+# --------------------------------------------------------------------------
+# Arbeitsagentur ads -> employers
+# --------------------------------------------------------------------------
+
+# temp agencies and recruiters that the Arbeitsagentur's own "no Zeitarbeit" filter misses
+AGENCY_RE = re.compile(
+    r"zeitarbeit|personaldienst|personalservice|personal\s*service|personalvermittlung|personalberatung"
+    r"|personalleasing|arbeitnehmerüberlassung|job\s*&\s*karriere|jobmedia|tempton|randstad|adecco|manpower"
+    r"|persona\s+service|orizon|hays\b|gulp\b|amadeus\s+fire|dis\s+ag|piening|timepartner|actief|unique\s+personal"
+    r"|start\s+nrw|trenkwalder|i\.k\.\s*hofmann|ikh\b|jobactive|teamwork\s+personal|careerteam|recruit"
+    r"|headhunt|stellenmarkt|jobs?\s*(?:gmbh|ug|ag)\b|pers\.?-?dienst", re.I)
+
+
+def fetch_ads(profile: Profile, place: dict, client: ba.BAClient, zeitarbeit: bool) -> list[dict]:
+    title_re = re.compile(profile.ba_title_re, re.I)
+    excl_re = re.compile(profile.ba_title_exclude, re.I)
+    items: dict[str, dict] = {}
+    for term in profile.ba_terms:
+        kw = {}
+        if place["mode"] == "radius":
+            kw = {"wo": place["city"], "umkreis": max(1, int(round(place["radius"])))}
+        elif place["mode"] == "state":
+            kw = {"wo": STATES[place["state"]][0]}
+        res = client.search(term, profile.ba_angebotsart, zeitarbeit=zeitarbeit,
+                            on_page=lambda n, t: progress("Stellenanzeigen laden", n, t), **kw)
+        for it in res:
+            title = it.get("stellenangebotsTitel", "")
+            if title_re.search(title + " " + it.get("hauptberuf", "")) and not excl_re.search(title):
+                items[it.get("referenznummer", "")] = it
+    out = list(items.values())
+    if not zeitarbeit:
+        out = [it for it in out if not AGENCY_RE.search(it.get("firma", ""))]
+    if place["mode"] == "state":
+        region = STATES[place["state"]][1]
+        out = [it for it in out if ba.ad_location(it)["region"] in (region, "")]
+    return out
+
+
+def ads_to_employers(items: list[dict], profile: Profile) -> list[Employer]:
+    groups: dict[str, list[dict]] = {}
+    for it in items:
+        loc = ba.ad_location(it)
+        key = norm_name(ba.clean_firma(it.get("firma", ""))) + "|" + (loc["ort"] or loc["plz"]).lower()
+        groups.setdefault(key, []).append(it)
+    out = []
+    for group in groups.values():
+        first = group[0]
+        loc = ba.ad_location(first)
+        a = ((first.get("stellenlokationen") or [{}])[0].get("adresse") or {})
+        tags = {k: v for k, v in (("addr:postcode", loc["plz"]), ("addr:city", loc["ort"]),
+                                   ("addr:street", a.get("strasse", ""))) if v}
+        emp = Employer(name=ba.clean_firma(first.get("firma", "")) or "(ohne Namen)",
+                       type="Stellenanzeige", lat=loc["lat"] or 0.0, lon=loc["lon"] or 0.0, tags=tags,
+                       osm_ids=[f"ba/{first.get('referenznummer', '')}"], match=["ad: Arbeitsagentur"],
+                       address=", ".join(x for x in (loc["street"], f"{loc['plz']} {loc['ort']}".strip()) if x))
+        for it in group:
+            refnr = it.get("referenznummer", "")
+            emp.ads.append({"refnr": refnr, "title": it.get("stellenangebotsTitel", ""),
+                            "start": (it.get("eintrittszeitraum") or {}).get("von", ""),
+                            "published": it.get("datumErsteVeroeffentlichung", ""),
+                            "url": ba.DETAIL_PAGE.format(refnr=refnr)})
+        out.append(emp)
+    return out
+
+
+_GENERIC_FIRM_WORDS = {"gmbh", "ggmbh", "mbh", "ag", "kg", "co", "ev", "ug", "und", "the", "der", "die",
+                       "das", "fuer", "niederlassung", "nl", "filiale", "standort", "gruppe", "group"}
+
+
+def _distinct_tokens(name: str) -> set:
+    generic = DOMAIN_GENERIC | DOMAIN_GENERIC_EXTRA | _GENERIC_FIRM_WORDS
+    return {w for w in norm_name(name).split() if len(w) >= 4 and w not in generic}
+
+
+def merge_ads(osm_emps: list[Employer], ad_emps: list[Employer]) -> list[Employer]:
+    """Attach each ad employer to the OSM employer it belongs to; keep the rest."""
+    cell = lambda lat, lon: (int(lat // 0.03), int(lon // 0.045))
+    grid: dict[tuple, list[Employer]] = {}
+    for e in osm_emps:
+        grid.setdefault(cell(e.lat, e.lon), []).append(e)
+    rest = []
+    for ad in ad_emps:
+        best, best_score = None, 0.0
+        if ad.lat:
+            toks = _distinct_tokens(ad.name)
+            cy, cx = cell(ad.lat, ad.lon)
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    for e in grid.get((cy + dy, cx + dx), ()):
+                        d = haversine_m(ad.lat, ad.lon, e.lat, e.lon)
+                        if d > 2500:
+                            continue
+                        ratio = difflib.SequenceMatcher(None, norm_name(ad.name), norm_name(e.name)).ratio()
+                        overlap = len(toks & _distinct_tokens(e.name))
+                        sc = ratio + 0.5 * overlap - d / 5000
+                        if (overlap and d < 1200) or ratio > 0.75:
+                            if sc > best_score:
+                                best, best_score = e, sc
+        if best:
+            best.ads += ad.ads
+            best.osm_ids += ad.osm_ids
+            if "ad: Arbeitsagentur" not in best.match:
+                best.match.append("ad: Arbeitsagentur")
+            best.address = best.address or ad.address
+            for k, v in ad.tags.items():
+                best.tags.setdefault(k, v)
+        else:
+            rest.append(ad)
+    return osm_emps + rest
+
+
+def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_ads: int = 2) -> None:
+    """Use the ads themselves: they prove hiring/training and often name the
+    contact person and an application e-mail."""
+    if not emp.ads:
+        return
+    ad0 = emp.ads[0]
+    if emp.evidence != "yes":
+        emp.evidence, emp.evidence_source = "yes", ad0["url"]
+        emp.evidence_text = f"Stellenanzeige der Arbeitsagentur: {ad0['title']}"
+    for ad in emp.ads[:max_ads]:
+        d = client.details(ad["refnr"])
+        if not d:
+            continue
+        if d.get("istArbeitnehmerUeberlassung"):
+            emp.notes.append("Zeitarbeit (laut Anzeige)")
+        if d.get("istPrivateArbeitsvermittlung"):
+            emp.notes.append("Personalvermittlung, nicht der Arbeitgeber selbst (laut Anzeige)")
+        text = ba.description_text(d)
+        if not text:
+            continue
+        mails = [m.lower().strip(".") for m in EMAIL_RE.findall(deobfuscate(text))]
+        mails = [m for m in mails if not m.endswith(BAD_EMAIL_END)]
+        if mails and not emp.email:
+            mails.sort(key=lambda m: -score_email(m, registered_domain(m.split("@")[1]), "karriere"))
+            emp.email, emp.email_source = mails[0], ad["url"]
+            emp.other_emails = " ".join(dict.fromkeys(mails[1:6]))
+        if not emp.contact:
+            cands = find_contacts(text)
+            if cands:
+                cands.sort()
+                emp.contact, emp.contact_source = cands[0][1], ad["url"]
+        if not emp.international or not emp.international.startswith("nein"):
+            fl = international_flag(text)
+            if fl and emp.international and not fl.startswith("nein"):
+                fl = ""
+            if fl:
+                emp.international, emp.international_source = fl[:200], ad["url"]
+        if not emp.housing:
+            fl = find_flag(text, HOUSING_RE)
+            if fl:
+                emp.housing, emp.housing_source = fl[:200], ad["url"]
+
+
+# --------------------------------------------------------------------------
+# resume: remember what was found on each website
+# --------------------------------------------------------------------------
+
+CRAWL_FIELDS = ("email", "email_source", "other_emails", "contact", "contact_source", "evidence",
+                "evidence_source", "evidence_text", "international", "international_source",
+                "housing", "housing_source")
+
+
+def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskCache, refresh: bool) -> bool:
+    """Crawl unless this website was already read for this profile. True if read from cache."""
+    key = f"v{RESULT_VERSION}|{profile.key}|{emp.website}"
+    hit = None if refresh else cache.get("result", key, 30 * 24 * 3600)
+    if hit is None:
+        before = {k: getattr(emp, k) for k in CRAWL_FIELDS}
+        n0 = len(emp.notes)
+        crawl_employer(emp, fetcher, profile)
+        found = {k: getattr(emp, k) for k in CRAWL_FIELDS if getattr(emp, k) != before[k]}
+        cache.put("result", key, {"found": found, "notes": emp.notes[n0:]})
+        return False
+    for k, v in hit["found"].items():
+        if k == "evidence" or k.startswith("evidence_"):
+            if emp.evidence != "yes":
+                setattr(emp, k, v)
+        elif not getattr(emp, k):
+            setattr(emp, k, v)
+    emp.notes += hit["notes"]
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -1233,80 +1368,129 @@ def ask(prompt: str, default: str | None = None) -> str:
         print("Bitte einen Wert eingeben.")
 
 
+def default_out(profile_key: str, place: dict) -> Path:
+    return Path(f"{PROFILES[profile_key].file_prefix}_{place_slug(place)}.csv")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--city", help="German city (asked interactively if omitted)")
-    ap.add_argument("--radius", type=float, help="radius in km (asked interactively if omitted)")
-    ap.add_argument("--out", help="CSV file (default: pflege_<city>_<radius>km.csv)")
-    ap.add_argument("--delimiter", default=",", help="CSV delimiter, e.g. ';' for German Excel")
-    ap.add_argument("--workers", type=int, default=6, help="websites crawled in parallel (default 6)")
-    ap.add_argument("--max-sites", type=int, default=0, help="crawl at most N websites (0 = all)")
-    ap.add_argument("--no-crawl", action="store_true", help="only OSM data, do not visit websites")
-    ap.add_argument("--refresh", action="store_true", help="ignore cached API answers and pages")
-    ap.add_argument("--include-assisted-living", action=argparse.BooleanOptionalAction, default=True,
-                    help="keep social_facility=assisted_living (often without nursing care)")
-    ap.add_argument("--narrow", action="store_true",
-                    help="only the core tags (hospital, nursing home, assisted living, ambulante "
-                         "Pflegedienste); default is the broad search")
-    ap.add_argument("--no-find-websites", action="store_true",
-                    help="do not look for websites of employers that have none in OSM")
+    ap.add_argument("--profile", choices=list(PROFILES), default="pflege", help="what to search (default pflege)")
+    ap.add_argument("--city", help="German city (asked interactively if no --state/--germany)")
+    ap.add_argument("--radius", type=float, help="radius in km")
+    ap.add_argument("--state", choices=list(STATES), help="one Bundesland, e.g. DE-NI")
+    ap.add_argument("--germany", action="store_true", help="all of Germany")
+    ap.add_argument("--out", help="CSV file (default: <profile>_<place>.csv)")
+    ap.add_argument("--delimiter", default=";", help="CSV delimiter (default ';' for German Excel)")
+    ap.add_argument("--workers", type=int, default=0, help="websites read in parallel (default 6, 12 for big searches)")
+    ap.add_argument("--max-sites", type=int, default=0, help="read at most N websites this run (0 = all)")
+    ap.add_argument("--no-crawl", action="store_true", help="do not visit websites")
+    ap.add_argument("--no-ads", action="store_true", help="do not use the Arbeitsagentur job search")
+    ap.add_argument("--zeitarbeit", action="store_true", help="include temp agencies in ads")
+    ap.add_argument("--refresh", action="store_true", help="ignore everything cached")
+    ap.add_argument("--narrow", action="store_true", help="only the core tags; default is the broad search")
+    ap.add_argument("--no-find-websites", action="store_true", help="do not look for missing websites")
     args = ap.parse_args(argv)
 
-    city = args.city or ask("Stadt")
-    radius = args.radius if args.radius is not None else float(ask("Radius in km", "10").replace(",", "."))
-    out = Path(args.out or f"pflege_{slugify(city)}_{max(0.5, min(radius, 100.0)):g}km.csv")
+    if args.germany:
+        place = {"mode": "germany"}
+    elif args.state:
+        place = {"mode": "state", "state": args.state}
+    else:
+        city = args.city or ask("Stadt")
+        radius = args.radius if args.radius is not None else float(ask("Radius in km", "10").replace(",", "."))
+        place = {"mode": "radius", "city": city, "radius": max(0.5, min(radius, 100.0))}
+    out = Path(args.out) if args.out else default_out(args.profile, place)
     try:
-        run_search(city, radius, out, broad=not args.narrow, find_websites=not args.no_find_websites,
+        run_search(args.profile, place, out, broad=not args.narrow, find_websites=not args.no_find_websites,
                    crawl=not args.no_crawl, workers=args.workers, delimiter=args.delimiter,
-                   include_assisted_living=args.include_assisted_living, refresh=args.refresh,
-                   max_sites=args.max_sites)
+                   refresh=args.refresh, max_sites=args.max_sites, use_ads=not args.no_ads,
+                   zeitarbeit=args.zeitarbeit)
     except LookupError as ex:
         log(str(ex))
         return 1
     return 0
 
 
-def run_search(city: str, radius: float, out: Path, *, broad: bool = True, find_websites: bool = True,
-               crawl: bool = True, workers: int = 6, delimiter: str = ",",
-               include_assisted_living: bool = True, refresh: bool = False, max_sites: int = 0,
+def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, find_websites: bool = True,
+               crawl: bool = True, workers: int = 0, delimiter: str = ";", refresh: bool = False,
+               max_sites: int = 0, use_ads: bool = True, zeitarbeit: bool = False,
                stop: threading.Event | None = None) -> list[dict]:
-    """The whole pipeline. Returns the rows written to `out`."""
+    """The whole pipeline. Saves `out` while it runs; returns the final rows."""
+    global TYPE_RANK, DOMAIN_GENERIC_EXTRA, DOMAIN_PREFIXES
     stop = stop or threading.Event()
+    profile = PROFILES[profile_key]
+    TYPE_RANK = profile.type_rank
+    DOMAIN_GENERIC_EXTRA = set(profile.domain_generic)
+    DOMAIN_PREFIXES = ["pflegedienst", "pflege"] if profile.key == "pflege" else (
+        ["elektro", "elektrotechnik"] if profile.key.startswith("elektro") else ["hotel", "restaurant"])
+    big = place["mode"] != "radius"
+    workers = workers or (12 if big else 6)
+    out = Path(out)
 
     def check_stop():
         if stop.is_set():
             raise Stopped()
 
-    radius = max(0.5, min(float(radius), 100.0))
     cache = DiskCache(CACHE_DIR)
     osm = OSMClient(cache, refresh=refresh)
-    progress("Ort suchen", 0, 1)
-    geo = osm.geocode(city)
-    if not geo:
-        raise LookupError(f"Stadt '{city}' nicht gefunden.")
-    log(f"Ort: {geo['display_name']} ({geo['lat']:.4f}, {geo['lon']:.4f}), Radius {radius:g} km")
+    if place["mode"] == "radius":
+        place = dict(place, radius=max(0.5, min(float(place["radius"]), 100.0)))
+        progress("Ort suchen", 0, 1)
+        geo = osm.geocode(place["city"])
+        if not geo:
+            raise LookupError(f"Stadt '{place['city']}' nicht gefunden.")
+        place.update(lat=geo["lat"], lon=geo["lon"])
+        log(f"Ort: {geo['display_name']} ({geo['lat']:.4f}, {geo['lon']:.4f}), Radius {place['radius']:g} km")
+    log(f"Suche: {profile.label}, {place_label(place)}")
 
+    # 1. OpenStreetMap ------------------------------------------------------------
     elements: dict[str, dict] = {}
-    queries = build_queries(geo["lat"], geo["lon"], int(radius * 1000), broad)
+    osm_failed: list[str] = []
+    queries = build_queries(profile, place, broad)
     for i, (label, q) in enumerate(queries):
         check_stop()
         progress("OpenStreetMap abfragen", i, len(queries))
         try:
-            data = osm.overpass(q)
+            data = osm.overpass(q, attempts=1 if (big and label.startswith("names")) else 3)
         except RuntimeError as ex:
-            if label == "tags":
-                raise
-            log(f"WARNING: name search failed ({ex}); continuing with tag results only")
+            # the map servers are sometimes overloaded: keep going with what we have;
+            # finished queries are cached, so the next run only repeats the failed one
+            osm_failed.append(label)
+            log(f"WARNING: {label} failed ({ex}); continuing without it")
             continue
         for el in data.get("elements", []):
             elements[f"{el['type']}/{el['id']}"] = el
-    emps = elements_to_employers(list(elements.values()), broad)
-    if not include_assisted_living:
-        emps = [e for e in emps if e.type != "Betreutes Wohnen"]
+    emps = elements_to_employers(list(elements.values()), broad, profile)
+    if big and profile.key == "gastro":
+        # all restaurants of a Bundesland are too many: keep those you can reach online
+        emps = [e for e in emps if e.type != "Restaurant" or e.website]
     log(f"OSM ({'broad' if broad else 'narrow'} search): {len(elements)} objects, {len(emps)} relevant")
     emps = dedupe(emps)
     log(f"after removing duplicates: {len(emps)} employers")
+
+    # 2. Arbeitsagentur ads --------------------------------------------------------
+    ba_client = ba.BAClient(cache, USER_AGENT, refresh=refresh, stop=stop)
+    if use_ads:
+        check_stop()
+        try:
+            items = fetch_ads(profile, place, ba_client, zeitarbeit)
+            ad_emps = ads_to_employers(items, profile)
+            n_before = len(emps)
+            emps = merge_ads(emps, ad_emps)
+            log(f"Arbeitsagentur: {len(items)} ads from {len(ad_emps)} employers; "
+                f"{len(ad_emps) - (len(emps) - n_before)} matched to OSM, {len(emps) - n_before} new")
+        except Stopped:
+            raise
+        except Exception as ex:  # the ads are a bonus; never lose the OSM results over them
+            log(f"WARNING: Arbeitsagentur search failed ({type(ex).__name__}: {ex})")
+    if osm_failed:
+        if not emps:
+            raise RuntimeError("OpenStreetMap-Server überlastet")
+        log(f"WARNING: {len(osm_failed)} of {len(queries)} map queries failed. Start the same search again "
+            f"later to add what is missing; everything else is kept.")
+    write_csv(out, emps, delimiter)
+    log(f"saved {len(emps)} employers to {out} (details follow)")
 
     def run_pool(fn, items, phase):
         done = 0
@@ -1318,6 +1502,8 @@ def run_search(city: str, radius: float, out: Path, *, broad: bool = True, find_
                     it = futs[fut]
                     try:
                         fut.result()
+                    except Stopped:
+                        pass
                     except Exception as ex:  # one broken site must not stop the run
                         it.notes.append(f"error: {type(ex).__name__}")
                     done += 1
@@ -1329,46 +1515,82 @@ def run_search(city: str, radius: float, out: Path, *, broad: bool = True, find_
                     f.cancel()
                 raise
 
-    if crawl:
-        fetcher = Fetcher(cache, refresh=refresh)
-        fetcher.stop = stop
-        missing = [e for e in emps if not e.website]
-        if missing and find_websites:
-            log(f"looking for websites of {len(missing)} employers without one in OSM ...")
-            finder = WebsiteFinder(cache, fetcher, refresh=refresh)
-            for _ in run_pool(finder.find, missing, "Websites suchen"):
-                pass
-            log(f"  found {sum(1 for e in missing if e.website)} websites")
-        elif missing:
-            for e in missing:
-                e.notes.append("no website in OSM")
-        todo = [e for e in emps if e.website]
-        if max_sites:
-            todo = todo[:max_sites]
-        log(f"visiting {len(todo)} websites ({workers} in parallel, "
-            f"{SITE_MIN_INTERVAL}s between requests per host, robots.txt respected) ...")
-        n = 0
-        for e in run_pool(lambda emp: crawl_employer(emp, fetcher), todo, "Websites lesen"):
-            n += 1
-            log(f"  [{n}/{len(todo)}] {e.name[:50]:50} email={'yes' if e.email else '-':3} trains={e.trains}")
+    def save_now():
+        try:
+            write_csv(out, emps, delimiter)
+        except PermissionError:
+            log("WARNING: could not save (file open in Excel?) - will try again")
 
+    try:
+        # 3. ad texts: contact person, e-mail, international/housing hints --------
+        with_ads = [e for e in emps if e.ads]
+        if with_ads:
+            limit = 3000 if big else len(with_ads)
+            log(f"reading {min(limit, len(with_ads))} ads of {len(with_ads)} employers ...")
+            n = 0
+            for _ in run_pool(lambda e: apply_ad_details(e, ba_client, profile), with_ads[:limit],
+                              "Stellenanzeigen lesen"):
+                n += 1
+                if n % 100 == 0:
+                    save_now()
+            if not zeitarbeit:
+                # the ad itself says it is a temp agency or recruiter: not the employer you want
+                agency = {id(e) for e in with_ads if e.type == "Stellenanzeige" and any(
+                    n.startswith(("Zeitarbeit", "Personalvermittlung")) for n in e.notes)}
+                if agency:
+                    emps = [e for e in emps if id(e) not in agency]
+                    log(f"removed {len(agency)} temp agencies / recruiters found in the ad texts")
+            for e in with_ads[limit:]:   # ads not read this time still prove hiring
+                if e.evidence != "yes":
+                    e.evidence, e.evidence_source = "yes", e.ads[0]["url"]
+                    e.evidence_text = f"Stellenanzeige der Arbeitsagentur: {e.ads[0]['title']}"
+            save_now()
+
+        if crawl:
+            fetcher = Fetcher(cache, refresh=refresh)
+            fetcher.stop = stop
+            prio = lambda e: (not e.ads, e.type not in profile.priority_types, TYPE_RANK.get(e.type, 99))
+            missing = sorted([e for e in emps if not e.website], key=prio)
+            if missing and find_websites:
+                cap = 1500 if big else len(missing)
+                log(f"looking for websites of {min(cap, len(missing))} of {len(missing)} employers without one ...")
+                finder = WebsiteFinder(cache, fetcher, refresh=refresh)
+                for _ in run_pool(finder.find, missing[:cap], "Websites suchen"):
+                    pass
+                log(f"  found {sum(1 for e in missing if e.website)} websites")
+            for e in emps:
+                if not e.website and not any(n.startswith("no website") for n in e.notes):
+                    e.notes.append("no website in OSM")
+            todo = sorted([e for e in emps if e.website], key=prio)
+            if max_sites:
+                todo = todo[:max_sites]
+            log(f"visiting {len(todo)} websites ({workers} in parallel, {SITE_MIN_INTERVAL}s between "
+                f"requests per host, robots.txt respected; websites read before are taken from memory) ...")
+            n = 0
+            for e in run_pool(lambda emp: crawl_cached(emp, fetcher, profile, cache, refresh), todo,
+                              "Websites lesen"):
+                n += 1
+                log(f"  [{n}/{len(todo)}] {e.name[:50]:50} email={'yes' if e.email else '-':3} "
+                    f"trains={e.evidence}")
+                if n % 25 == 0:
+                    save_now()
+    finally:
         # employers sharing one application address are one Betrieb for HR
         by_mail: dict[str, list[Employer]] = {}
         for e in emps:
             if e.email:
                 by_mail.setdefault(e.email, []).append(e)
         for group in by_mail.values():
-            if len(group) > 1:
+            if 1 < len(group) <= 20:
                 for e in group:
                     others = ", ".join(o.name for o in group if o is not e)
                     e.notes.append(f"same email as: {others}")
+        save_now()   # also when stopped: everything found so far is kept
 
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
     rows = write_csv(out, emps, delimiter)
     n_mail = sum(1 for r in rows if r["email"])
-    n_train = sum(1 for r in rows if r["trains"] == "yes")
-    log(f"wrote {len(rows)} rows to {out} ({n_mail} with email, {n_train} trains=yes)")
+    n_ev = sum(1 for r in rows if r["evidence"] == "yes")
+    log(f"wrote {len(rows)} rows to {out} ({n_mail} with email, {n_ev} with evidence)")
     progress("Fertig", 1, 1)
     return rows
 
