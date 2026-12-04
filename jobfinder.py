@@ -102,7 +102,7 @@ CSV_FIELDS = [
     "website_source", "other_emails", "osm_email", "phone", "notes", "osm_ids", "lat", "lon",
 ]
 USER_FIELDS = ("status", "status_date", "my_notes")   # yours: kept on every run
-RESULT_VERSION = 4   # bump when website extraction changes, so cached results are re-read
+RESULT_VERSION = 5   # bump when website extraction changes, so cached results are re-read
 
 # --------------------------------------------------------------------------
 # small helpers
@@ -946,6 +946,28 @@ class WebsiteFinder:
         emp.notes.append("no website found (OSM, Wikidata, domain check)")
 
 
+def from_ad(source: str) -> bool:
+    """True if a value was taken from an Arbeitsagentur ad (the website wins over it)."""
+    return source.startswith("https://www.arbeitsagentur.de/")
+
+
+def set_email(emp: Employer, email: str, source: str, others=()) -> None:
+    """Set the e-mail. An address from the ad that the website replaces is
+    kept in other_emails, and a note says the ad names another one."""
+    old = emp.email if emp.email and emp.email != email else ""
+    if old and from_ad(emp.email_source):
+        emp.notes.append(f"ad names a different e-mail: {old}")
+    emp.email, emp.email_source = email, source
+    pool = [old, *others, *emp.other_emails.split()]
+    emp.other_emails = " ".join(dict.fromkeys(e for e in pool if e and e != email))
+
+
+def set_contact(emp: Employer, contact: str, source: str) -> None:
+    if emp.contact and from_ad(emp.contact_source) and emp.contact.split(" (")[0] != contact.split(" (")[0]:
+        emp.notes.append(f"ad names contact: {emp.contact}")
+    emp.contact, emp.contact_source = contact, source
+
+
 def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
     if not emp.website:
         emp.notes.append("no website in OSM")
@@ -1046,12 +1068,13 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
     if emails:
         ranked = sorted(emails.items(), key=lambda kv: -kv[1][0])
         best, (score, src) = ranked[0]
-        if score > -30 and not emp.email:
-            emp.email, emp.email_source = best, src
-        emp.other_emails = " ".join(e for e, _ in ranked[1:6])
-    if contacts and not emp.contact:
+        if score > -30 and (not emp.email or from_ad(emp.email_source)):
+            set_email(emp, best, src, [e for e, _ in ranked[1:6]])
+        else:
+            emp.other_emails = " ".join(dict.fromkeys(e for e, _ in ranked[1:6] if e != emp.email))
+    if contacts and (not emp.contact or from_ad(emp.contact_source)):
         contacts.sort(key=lambda c: (c[0], c[1]))
-        emp.contact, emp.contact_source = contacts[0][2], contacts[0][3]
+        set_contact(emp, contacts[0][2], contacts[0][3])
     emp.notes.append(f"{pages} pages checked")
 
 
@@ -1263,7 +1286,7 @@ def merge_ads(osm_emps: list[Employer], ad_emps: list[Employer]) -> list[Employe
                         ratio = difflib.SequenceMatcher(None, norm_name(ad.name), norm_name(e.name)).ratio()
                         overlap = len(toks & _distinct_tokens(e.name))
                         sc = ratio + 0.5 * overlap - d / 5000
-                        if (overlap and d < 1200) or ratio > 0.75:
+                        if (overlap and d < 2500) or ratio > 0.75 or (ratio > 0.55 and d < 300):
                             if sc > best_score:
                                 best, best_score = e, sc
         if best:
@@ -1277,6 +1300,48 @@ def merge_ads(osm_emps: list[Employer], ad_emps: list[Employer]) -> list[Employe
         else:
             rest.append(ad)
     return osm_emps + rest
+
+
+def merge_by_website(emps: list[Employer]) -> list[Employer]:
+    """Second matching pass, after websites were found for the ad companies:
+    an ad company whose website is that of a map company nearby is the same
+    company. Its ads are moved there and the extra row disappears."""
+    by_dom: dict[str, list[Employer]] = {}
+    for e in emps:
+        if e.website and e.type != "Stellenanzeige":
+            by_dom.setdefault(registered_domain(urllib.parse.urlparse(e.website).netloc), []).append(e)
+    gone = set()
+    for ad in emps:
+        if ad.type != "Stellenanzeige" or not ad.website:
+            continue
+        cands = by_dom.get(registered_domain(urllib.parse.urlparse(ad.website).netloc), [])
+        town = (ad.tags.get("addr:postcode", ""), ad.tags.get("addr:city", "").lower())
+        best, best_d = None, 15000.0
+        for e in cands:
+            if ad.lat and e.lat:
+                d = haversine_m(ad.lat, ad.lon, e.lat, e.lon)
+            elif town[0] and town[0] == e.tags.get("addr:postcode") or town[1] and town[1] == e.tags.get("addr:city", "").lower():
+                d = 0.0
+            else:
+                continue
+            if d < best_d:
+                best, best_d = e, d
+        if best:
+            best.ads += ad.ads
+            best.osm_ids += ad.osm_ids
+            if "ad: Arbeitsagentur" not in best.match:
+                best.match.append("ad: Arbeitsagentur")
+            if ad.evidence == "yes" and best.evidence != "yes":
+                best.evidence, best.evidence_source, best.evidence_text = ad.evidence, ad.evidence_source, ad.evidence_text
+            for k in ("email", "contact", "international", "housing"):
+                if getattr(ad, k) and not getattr(best, k):
+                    setattr(best, k, getattr(ad, k))
+                    setattr(best, k + "_source", getattr(ad, k + "_source"))
+            best.notes += [n for n in ad.notes if n.startswith(("Zeitarbeit", "Personalvermittlung"))]
+            gone.add(id(ad))
+    if gone:
+        log(f"matched {len(gone)} more ad companies to map companies by their website")
+    return [e for e in emps if id(e) not in gone]
 
 
 def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_ads: int = 2) -> None:
@@ -1305,6 +1370,8 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
             mails.sort(key=lambda m: -score_email(m, registered_domain(m.split("@")[1]), "karriere"))
             emp.email, emp.email_source = mails[0], ad["url"]
             emp.other_emails = " ".join(dict.fromkeys(mails[1:6]))
+        elif mails and mails[0] != emp.email:
+            emp.other_emails = " ".join(dict.fromkeys([*emp.other_emails.split(), *mails[:3]]))
         if not emp.contact:
             cands = find_contacts(text)
             if cands:
@@ -1339,16 +1406,35 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
         before = {k: getattr(emp, k) for k in CRAWL_FIELDS}
         n0 = len(emp.notes)
         crawl_employer(emp, fetcher, profile)
-        found = {k: getattr(emp, k) for k in CRAWL_FIELDS if getattr(emp, k) != before[k]}
+        found = {k: getattr(emp, k) for k in CRAWL_FIELDS
+                 if getattr(emp, k) != before[k] and not k.startswith(("email", "contact", "other_emails"))}
+        # remember what the website itself says (not what came from the ad)
+        if emp.email and not from_ad(emp.email_source):
+            found.update(email=emp.email, email_source=emp.email_source)
+        if emp.contact and not from_ad(emp.contact_source):
+            found.update(contact=emp.contact, contact_source=emp.contact_source)
+        site_others = [e for e in emp.other_emails.split() if e not in before["other_emails"].split()]
+        if site_others:
+            found["other_emails"] = " ".join(site_others)
         cache.put("result", key, {"found": found, "notes": emp.notes[n0:]})
         return False
-    for k, v in hit["found"].items():
+    found = hit["found"]
+    if found.get("email") and (not emp.email or from_ad(emp.email_source)):
+        set_email(emp, found["email"], found.get("email_source", emp.website), found.get("other_emails", "").split())
+    elif found.get("other_emails"):
+        emp.other_emails = " ".join(dict.fromkeys(e for e in (emp.other_emails + " " + found["other_emails"]).split()
+                                                  if e != emp.email))
+    if found.get("contact") and (not emp.contact or from_ad(emp.contact_source)):
+        set_contact(emp, found["contact"], found.get("contact_source", emp.website))
+    for k, v in found.items():
+        if k.startswith(("email", "other_emails", "contact")):
+            continue
         if k == "evidence" or k.startswith("evidence_"):
             if emp.evidence != "yes":
                 setattr(emp, k, v)
         elif not getattr(emp, k):
             setattr(emp, k, v)
-    emp.notes += hit["notes"]
+    emp.notes += [n for n in hit["notes"] if not n.startswith(("ad names", "same email"))]
     return True
 
 
@@ -1558,6 +1644,7 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
                 for _ in run_pool(finder.find, missing[:cap], "Websites suchen"):
                     pass
                 log(f"  found {sum(1 for e in missing if e.website)} websites")
+                emps = merge_by_website(emps)
             for e in emps:
                 if not e.website and not any(n.startswith("no website") for n in e.notes):
                     e.notes.append("no website in OSM")

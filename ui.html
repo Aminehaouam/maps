@@ -430,6 +430,8 @@ function noteDe(n) {
     [/^website not reachable.*$/, () => "Website nicht erreichbar"],
     [/^OSM website is the (.+) umbrella homepage.*$/, (m) => `In OpenStreetMap steht nur die Seite der Dachorganisation (${m[1]})`],
     [/^not in latest run$/, () => "Bei der letzten Suche nicht mehr gefunden"],
+    [/^ad names a different e-mail: (.+)$/, (m) => `Die Stellenanzeige nennt eine andere Adresse: ${m[1]}. Oben steht die Adresse von der Website des Betriebs.`],
+    [/^ad names contact: (.+)$/, (m) => `Die Stellenanzeige nennt als Ansprechperson: ${m[1]}`],
     [/^(crawl )?error: .*$/, () => "Fehler beim Lesen der Website"],
   ];
   for (const [re, f] of rules) { const m = n.match(re); if (m) return f(m); }
