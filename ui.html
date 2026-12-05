@@ -470,7 +470,7 @@ function noteDe(n) {
     [/^no website in OSM$/, () => "Keine Website in OpenStreetMap"],
     [/^no website found.*$/, () => "Keine Website gefunden"],
     [/^robots\.txt disallows crawling$/, () => "Die Website erlaubt kein automatisches Lesen"],
-    [/^website not reachable.*$/, () => "Website nicht erreichbar"],
+    [/^website not reachable.*$/, () => "Website war nicht erreichbar. Bei der nächsten Suche wird sie automatisch nochmal versucht."],
     [/^OSM website is the (.+) umbrella homepage.*$/, (m) => `In OpenStreetMap steht nur die Seite der Dachorganisation (${m[1]})`],
     [/^not in latest run$/, () => "Bei der letzten Suche nicht mehr gefunden"],
     [/^ad names a different e-mail: (.+)$/, (m) => `Die Stellenanzeige nennt eine andere Adresse: ${m[1]}. Oben steht die Adresse von der Website des Betriebs.`],
@@ -724,7 +724,7 @@ const STEPS = [
   ["find", "Websites suchen", ["Websites suchen"]],
   ["read", "Websites lesen", ["Websites lesen"]],
 ];
-const SERVICES = [["place", "Ortssuche"], ["map", "Kartenserver"], ["ads", "Arbeitsagentur"], ["web", "Websites"]];
+const SERVICES = [["net", "Internet"], ["place", "Ortssuche"], ["map", "Kartenserver"], ["ads", "Arbeitsagentur"], ["web", "Websites"]];
 const STALL_S = 90;
 let phaseSeen = "", phaseStart = 0, failCount = 0, lastErrorShown = "", installShown = false;
 function fmtDur(sec) {
@@ -765,7 +765,8 @@ function renderRun(s) {
     stall.classList.add("show");
   } else stall.classList.remove("show");
   const levels = Object.values(sv).map((x) => x.level);
-  if (levels.includes("error")) setHealth("error", "Problem, siehe unten");
+  if (sv.net && sv.net.level === "error") setHealth("error", "Internet weg, wartet …");
+  else if (levels.includes("error")) setHealth("error", "Problem, siehe unten");
   else if (idle > limit) setHealth("warn", "Wartet auf Server");
   else if (levels.includes("warn")) setHealth("warn", "Sucht, Server langsam");
   else setHealth("busy", "Sucht …");
@@ -798,7 +799,9 @@ async function poll() {
       const took = s.started_at ? ` in ${fmtDur(s.now - s.started_at)}` : "";
       const n = rows.length, nm = rows.filter((r) => r.email).length;
       const few = n < 8 && (settings.mode || "radius") === "radius" ? ` Nur wenige Treffer: probier einen größeren Umkreis, z. B. ${Math.max(15, 2 * (+settings.radius || 10))} km. Websites, die schon gelesen wurden, gehen dann sofort.` : "";
+      const unreach = rows.filter((r) => /website not reachable/.test(r.notes || "")).length;
       if (s.finished_file && !s.error) showBanner(`Fertig${took}: ${n.toLocaleString("de")} ${n === 1 ? "Betrieb" : "Betriebe"}, ${nm.toLocaleString("de")} davon mit E-Mail.${few}`, "ok");
+      if (s.finished_file && unreach) addRetry(unreach);
       else if (s.finished_file) showBanner(s.error, "warn");
       else if (s.error) showBanner(s.error, "error");
       lastErrorShown = s.error && !s.finished_file ? s.error : "";
@@ -813,6 +816,23 @@ async function poll() {
     if (++failCount >= 2) { $("#lost").classList.add("show"); setHealth("error", "Keine Verbindung zur App"); }
   }
   setTimeout(poll, running ? 1000 : failCount ? 3000 : 4000);
+}
+function addRetry(n) {
+  const b = $("#banner");
+  b.insertAdjacentHTML("beforeend", ` <span style="margin-left:6px">${n} ${n === 1 ? "Website war" : "Websites waren"} nicht erreichbar.</span>
+    <button class="btn" id="retryBtn" style="margin-left:10px;padding:4px 12px">Nochmal versuchen</button>`);
+}
+async function retrySearch() {
+  const ls = settings.last_search; if (!ls) return;
+  const p = ls.place || {};
+  $("#banner").classList.remove("show");
+  try {
+    await api("/api/search", { profile: ls.profile, mode: p.mode, city: p.city, radius: p.radius, state: p.state });
+    wasRunning = true; running = true; runProfile = ls.profile; document.body.classList.add("running");
+    lastErrorShown = ""; phaseSeen = ""; setHealth("busy", "Sucht …");
+    toast("Nur nicht erreichte Websites werden neu gelesen, alles andere kommt aus dem Speicher.");
+    setTimeout(poll, 300);
+  } catch (err) { toast(err.message, true); }
 }
 function showBanner(msg, kind = "error") {
   const b = $("#banner"); b.textContent = msg; b.className = "banner show " + (kind === "error" ? "" : kind);
@@ -880,6 +900,7 @@ document.addEventListener("click", async (e) => {
   if (s) { save({ status: s.dataset.status }, s.dataset.status ? `Status gespeichert: ${s.dataset.status}` : "Status entfernt"); return; }
   const f = e.target.closest("[data-file]");
   if (f) { loadFile(f.dataset.file); return; }
+  if (e.target.id === "retryBtn") { retrySearch(); return; }
   if (e.target.closest("[data-close]")) e.target.closest("dialog").close();
 });
 document.addEventListener("keydown", (e) => {

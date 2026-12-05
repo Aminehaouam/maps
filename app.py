@@ -221,7 +221,8 @@ class State:
             self.settings.update(city=place["city"], radius=place["radius"])
         if place["mode"] == "state":
             self.settings["state"] = place["state"]
-        self.settings.update(profile=profile, mode=place["mode"])
+        self.settings.update(profile=profile, mode=place["mode"],
+                             last_search={"profile": profile, "place": dict(place)})
         self.save_settings()
         out = self.folder() / f"{PROFILES[profile].file_prefix}_{pf.place_slug(place)}.csv"
         self.current_file = str(out)

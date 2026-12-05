@@ -21,8 +21,8 @@ PAGE_SIZE = 100
 
 
 class BAClient:
-    def __init__(self, cache, user_agent: str, refresh: bool = False, stop=None):
-        self.cache, self.refresh, self.stop = cache, refresh, stop
+    def __init__(self, cache, user_agent: str, refresh: bool = False, stop=None, net=None):
+        self.cache, self.refresh, self.stop, self.net = cache, refresh, stop, net
         self.s = requests.Session()
         self.s.headers.update({**HEADERS, "User-Agent": user_agent})
         self.lock = threading.Lock()
@@ -38,12 +38,18 @@ class BAClient:
             if wait > 0:
                 time.sleep(wait)
             self.last = time.time()
-        for attempt in range(3):
+        attempt = 0
+        while attempt < 3:
+            gen = self.net.outages if self.net else 0
             try:
                 r = self.s.get(url, params=params, timeout=30)
             except requests.RequestException:
-                time.sleep(2 * (attempt + 1))
+                if self.net and self.net.after_error(gen):
+                    continue          # the internet was gone and is back: try again, it does not count
+                attempt += 1
+                time.sleep(2 * attempt)
                 continue
+            attempt += 1
             if r.status_code == 200:
                 try:
                     return r.json()
@@ -72,10 +78,11 @@ class BAClient:
             hit = self.cache.get("ba-search", key, 24 * 3600)
             if hit is not None:
                 return hit
-        out, page, total = [], 1, None
+        out, page, total, complete = [], 1, None, True
         while page <= max_pages:
             d = self._get(f"{API}/pc/v6/jobs", {**params, "page": page})
             if not d:
+                complete = page > 1 and total is not None and len(out) >= total
                 break
             items = d.get("ergebnisliste") or []
             total = d.get("maxErgebnisse", total)
@@ -85,7 +92,8 @@ class BAClient:
             if len(items) < PAGE_SIZE or (total and len(out) >= total):
                 break
             page += 1
-        self.cache.put("ba-search", key, out)
+        if complete:          # an incomplete list (connection trouble) is not remembered
+            self.cache.put("ba-search", key, out)
         return out
 
     def details(self, refnr: str) -> dict:

@@ -102,7 +102,7 @@ CSV_FIELDS = [
     "website_source", "other_emails", "osm_email", "phone", "notes", "osm_ids", "lat", "lon",
 ]
 USER_FIELDS = ("status", "status_date", "my_notes")   # yours: kept on every run
-RESULT_VERSION = 11   # bump when website extraction changes, so cached results are re-read
+RESULT_VERSION = 12   # bump when website extraction changes, so cached results are re-read
 
 # --------------------------------------------------------------------------
 # small helpers
@@ -134,6 +134,63 @@ def status(service: str, level: str, text: str) -> None:
 
 class Stopped(Exception):
     """Raised when the user presses Stop in the app."""
+
+
+class NetGuard:
+    """Notices when the internet connection itself is gone (not just one website),
+    makes every request wait until it is back, and then lets it try again, so
+    nothing is skipped or wrongly remembered as "not reachable"."""
+    PROBES = ("https://nominatim.openstreetmap.org/status", "https://rest.arbeitsagentur.de/",
+              "https://www.wikidata.org/")
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.outages = 0          # goes up by one for every outage
+        self.checked_at = 0.0     # last time a probe showed the internet works
+        self.stop: threading.Event | None = None
+
+    def _probe(self) -> bool:
+        for url in self.PROBES:
+            try:
+                requests.head(url, timeout=8, headers={"User-Agent": USER_AGENT})
+                return True       # any answer at all: the internet works
+            except requests.RequestException:
+                continue
+        return False
+
+    def after_error(self, gen: int) -> bool:
+        """Call when a request failed with a connection error; `gen` is `outages`
+        read before the request. True: the internet was gone and is back now,
+        so retry the request. False: the internet works, the failure belongs
+        to that one site."""
+        with self.lock:
+            if self.outages != gen:
+                return True       # an outage happened meanwhile: retry
+            if time.time() - self.checked_at < 5 or self._probe():
+                self.checked_at = time.time()
+                return False
+            self.outages += 1
+            t0 = time.time()
+            log("WARNING: internet connection lost. Waiting; the search continues by itself when it is back.")
+            while True:
+                mins = int((time.time() - t0) // 60)
+                status("net", "error", "Keine Internetverbindung" + (f" seit {mins} Min." if mins else "") +
+                       ". JobFinder wartet und macht automatisch weiter. Nichts wird übersprungen.")
+                if self.stop is not None:
+                    if self.stop.wait(15):
+                        raise Stopped()
+                else:
+                    time.sleep(15)
+                if self._probe():
+                    break
+            self.checked_at = time.time()
+            took = max(1, round((time.time() - t0) / 60))
+            log(f"internet connection is back after about {took} min; continuing where it stopped")
+            status("net", "ok", f"wieder da (war etwa {took} Min. weg), es geht weiter")
+            return True
+
+
+NET = NetGuard()
 
 
 def slugify(s: str) -> str:
@@ -268,7 +325,13 @@ class OSMClient:
                     host = urllib.parse.urlparse(ep).netloc
                     log(f"Overpass: querying {host} ...")
                     status("map", "busy", f"fragt {host} (Versuch {attempt + 1})")
-                    r = self.s.post(ep, data={"data": query}, timeout=240)
+                    gen = NET.outages
+                    try:
+                        r = self.s.post(ep, data={"data": query}, timeout=240)
+                    except requests.RequestException:
+                        if not NET.after_error(gen):
+                            raise
+                        r = self.s.post(ep, data={"data": query}, timeout=240)   # internet back: once more
                 except requests.RequestException as e:
                     last_err = f"{ep}: {type(e).__name__}"
                     status("map", "warn", f"{host} nicht erreichbar, nächster Server")
@@ -547,8 +610,20 @@ class Fetcher:
             wait = SITE_MIN_INTERVAL - (time.time() - self.host_last.get(host, 0))
             if wait > 0:
                 time.sleep(wait)
+            for _ in range(20):
+                gen = NET.outages
+                try:
+                    r = self._session().get(url, timeout=20, stream=True, allow_redirects=True)
+                    break
+                except requests.RequestException as e:
+                    if NET.after_error(gen):
+                        continue          # the internet was gone: same request again
+                    self.host_last[host] = time.time()
+                    return {"url": url, "final_url": url, "status": 0, "ctype": "",
+                            "text": "", "error": type(e).__name__}
+            else:
+                return {"url": url, "final_url": url, "status": 0, "ctype": "", "text": "", "error": "offline"}
             try:
-                r = self._session().get(url, timeout=20, stream=True, allow_redirects=True)
                 ctype = r.headers.get("content-type", "")
                 body = b""
                 if r.status_code == 200 and ("html" in ctype or "text/plain" in ctype or not ctype):
@@ -570,6 +645,9 @@ class Fetcher:
                 return {"url": url, "final_url": r.url, "status": r.status_code,
                         "ctype": ctype, "text": text}
             except requests.RequestException as e:
+                # broke off mid-page: if the internet is gone this waits for it; the
+                # outage is then noticed by crawl_cached and nothing is remembered
+                NET.after_error(gen)
                 self.host_last[host] = time.time()
                 return {"url": url, "final_url": url, "status": 0, "ctype": "",
                         "text": "", "error": type(e).__name__}
@@ -1002,8 +1080,14 @@ class WebsiteFinder:
             if wait > 0:
                 time.sleep(wait)
             try:
-                r = self.s.get("https://www.wikidata.org/w/api.php", timeout=30, params={
-                    "action": "wbgetentities", "ids": qid, "props": "claims", "format": "json"})
+                gen = NET.outages
+                params = {"action": "wbgetentities", "ids": qid, "props": "claims", "format": "json"}
+                try:
+                    r = self.s.get("https://www.wikidata.org/w/api.php", timeout=30, params=params)
+                except requests.RequestException:
+                    if not NET.after_error(gen):
+                        raise
+                    r = self.s.get("https://www.wikidata.org/w/api.php", timeout=30, params=params)
                 claims = r.json()["entities"][qid].get("claims", {})
                 vals = [c["mainsnak"]["datavalue"]["value"] for c in claims.get("P856", [])
                         if c["mainsnak"].get("datavalue")]
@@ -1072,15 +1156,17 @@ class WebsiteFinder:
             return
         for dom in domain_candidates(emp.name, t.get("addr:city", "")):
             key = f"{dom}|{emp.osm_ids[0]}"
-            hit = None if self.refresh else self.cache.get("sitecheck", key, HTTP_CACHE_TTL * 2)
+            hit = None if self.refresh else self.cache.get("sitecheck2", key, HTTP_CACHE_TTL * 2)
             if hit is None:
+                gen = NET.outages
                 why = ""
                 for url in (f"https://{dom}/", f"https://www.{dom}/"):
                     why = self.verify(emp, url)
                     if why:
                         break
                 hit = {"url": url if why else "", "why": why}
-                self.cache.put("sitecheck", key, hit)
+                if why or NET.outages == gen:      # a "no" from an outage is not remembered
+                    self.cache.put("sitecheck2", key, hit)
             if hit["why"]:
                 emp.website, emp.website_source = hit["url"], f"domain check: {hit['why']}"
                 return
@@ -1560,6 +1646,7 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
     if hit is None:
         before = {k: getattr(emp, k) for k in CRAWL_FIELDS}
         n0 = len(emp.notes)
+        gen = NET.outages
         crawl_employer(emp, fetcher, profile)
         found = {k: getattr(emp, k) for k in CRAWL_FIELDS
                  if getattr(emp, k) != before[k] and not k.startswith(("email", "contact", "other_emails"))}
@@ -1571,6 +1658,9 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
         site_others = [e for e in emp.other_emails.split() if e not in before["other_emails"].split()]
         if site_others:
             found["other_emails"] = " ".join(site_others)
+        unreachable = any(n.startswith("website not reachable") for n in emp.notes[n0:])
+        if unreachable or NET.outages != gen:
+            return False   # not remembered: the next run tries this website again
         cache.put("result", key, {"found": found, "notes": emp.notes[n0:]})
         return False
     found = hit["found"]
@@ -1681,12 +1771,20 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
 
     cache = DiskCache(CACHE_DIR)
     osm = OSMClient(cache, refresh=refresh)
+    NET.stop = stop
+    NET.checked_at = 0.0
     if place["mode"] == "radius":
         place = dict(place, radius=max(0.5, min(float(place["radius"]), 100.0)))
         progress("Ort suchen", 0, 1)
         status("place", "busy", f"sucht {place['city']}")
         try:
-            geo = osm.geocode(place["city"])
+            gen = NET.outages
+            try:
+                geo = osm.geocode(place["city"])
+            except requests.RequestException:
+                if not NET.after_error(gen):
+                    raise
+                geo = osm.geocode(place["city"])
         except requests.RequestException as ex:
             status("place", "error", "Ortssuche nicht erreichbar. Internetverbindung prüfen.")
             raise RuntimeError(f"Nominatim: {type(ex).__name__}") from ex
@@ -1724,7 +1822,7 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
     log(f"after removing duplicates: {len(emps)} employers")
 
     # 2. Arbeitsagentur ads --------------------------------------------------------
-    ba_client = ba.BAClient(cache, USER_AGENT, refresh=refresh, stop=stop)
+    ba_client = ba.BAClient(cache, USER_AGENT, refresh=refresh, stop=stop, net=NET)
     if not use_ads:
         status("ads", "ok", "ausgeschaltet (Einstellungen)")
     if use_ads:
