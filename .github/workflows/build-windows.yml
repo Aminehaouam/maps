@@ -3,7 +3,7 @@ name: Build Windows app
 on:
   push:
     branches: [claude/happy-clarke-081fsn, main]
-    paths: [app.py, jobfinder.py, profiles.py, arbeitsagentur.py, ui.html, "fonts/**", requirements.txt, .github/workflows/build-windows.yml]
+    paths: [app.py, jobfinder.py, profiles.py, arbeitsagentur.py, places.py, ui.html, "fonts/**", requirements.txt, .github/workflows/build-windows.yml]
   workflow_dispatch:
 
 permissions:

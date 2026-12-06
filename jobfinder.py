@@ -34,6 +34,7 @@ import csv
 import difflib
 import gzip
 import hashlib
+import html as htmllib
 import json
 import math
 import os
@@ -52,6 +53,7 @@ import requests
 from bs4 import BeautifulSoup
 
 import arbeitsagentur as ba
+import places
 from profiles import (HOUSING_RE, PROFILES, international_flag, STATES, Profile, find_evidence,
                       find_flag)
 
@@ -59,7 +61,8 @@ from profiles import (HOUSING_RE, PROFILES, international_flag, STATES, Profile,
 # configuration
 # --------------------------------------------------------------------------
 
-USER_AGENT = "JobFinder/2.0 (research tool for job applications; python-requests)"
+# no "python-requests" in it: many web firewalls block that word on sight
+USER_AGENT = "JobFinder/2.1 (research tool for job applications)"
 
 OVERPASS_ENDPOINTS = [
     "https://overpass-api.de/api/interpreter",
@@ -88,6 +91,8 @@ API_CACHE_TTL = 7 * 24 * 3600      # Overpass / Nominatim answers
 HTTP_CACHE_TTL = 14 * 24 * 3600    # employer web pages
 
 NOMINATIM_MIN_INTERVAL = 1.1       # Nominatim policy: max 1 request/second
+NOMINATIM_LOCK = threading.Lock()
+NOMINATIM_LAST = [0.0]
 SITE_MIN_INTERVAL = 1.5            # politeness delay per website host
 MAX_PAGES_PER_SITE = 10
 MAX_BYTES = 3_000_000
@@ -99,10 +104,10 @@ CSV_FIELDS = [
     "international", "housing",
     "match", "email_source", "contact_source", "evidence_source", "evidence_text",
     "international_source", "housing_source",
-    "website_source", "other_emails", "osm_email", "phone", "notes", "osm_ids", "lat", "lon",
+    "website_source", "other_emails", "osm_email", "contact_form", "phone", "notes", "osm_ids", "lat", "lon",
 ]
 USER_FIELDS = ("status", "status_date", "my_notes")   # yours: kept on every run
-RESULT_VERSION = 12   # bump when website extraction changes, so cached results are re-read
+RESULT_VERSION = 14   # bump when website extraction changes, so cached results are re-read
 
 # --------------------------------------------------------------------------
 # small helpers
@@ -420,6 +425,8 @@ class Employer:
     address: str = ""
     phone: str = ""
     osm_email: str = ""
+    contact_form: str = ""
+    email_dead: bool = False
     email: str = ""
     email_source: str = ""
     other_emails: str = ""
@@ -626,7 +633,7 @@ class Fetcher:
             try:
                 ctype = r.headers.get("content-type", "")
                 body = b""
-                if r.status_code == 200 and ("html" in ctype or "text/plain" in ctype or not ctype):
+                if r.status_code == 200 and ("html" in ctype or "text/plain" in ctype or "xml" in ctype or not ctype):
                     for chunk in r.iter_content(65536):
                         body += chunk
                         if len(body) > MAX_BYTES:
@@ -658,12 +665,13 @@ class Fetcher:
         if self.stop is not None and self.stop.is_set():
             raise Stopped()
         if not self.refresh:
-            hit = self.cache.get("http", url, HTTP_CACHE_TTL)
+            hit = self.cache.get("http2", url, HTTP_CACHE_TTL)
             if hit is not None:
                 return hit
         res = self._raw_get(url)
-        if res["status"] != 0 and res["status"] != 429:
-            self.cache.put("http", url, res)
+        # only real answers are remembered; a refusal (403, 429, 503 ...) is tried again next time
+        if res["status"] in (200, 404, 410) or 300 <= res["status"] < 400:
+            self.cache.put("http2", url, res)
         return res
 
     def allowed(self, url: str) -> bool:
@@ -674,9 +682,8 @@ class Fetcher:
         if not known:
             res = self.get(base + "/robots.txt")
             rp = urllib.robotparser.RobotFileParser()
-            if res["status"] in (401, 403):
-                rp.disallow_all = True
-            elif res["status"] == 200 and "<html" not in res["text"][:500].lower():
+            # RFC 9309: a robots.txt that answers 4xx means "no rules"; only real rules are obeyed
+            if res["status"] == 200 and "<html" not in res["text"][:500].lower():
                 rp.parse(res["text"].splitlines())
             else:
                 rp.allow_all = True
@@ -692,7 +699,8 @@ class Fetcher:
 
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])")
 BAD_EMAIL_END = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js")
-BAD_EMAIL_DOM = ("example.", "sentry", "wixpress", "domain.", "email.de", "beispiel", "muster")
+BAD_EMAIL_DOM = ("example.", "sentry", "wixpress", "domain.", "email.de", "beispiel", "muster", "ihre-firma",
+                 "yourdomain", "test.", "mysite", "w3.org", "schema.org", "jimdo.com", "wix.com", "godaddy")
 
 LINK_KEYWORDS = [
     (r"ausbildung|azubi|pflegeschule|generalistik|pflegefach|lehrstelle|nachwuchs|schüler", 10),
@@ -701,6 +709,13 @@ LINK_KEYWORDS = [
     (r"kontakt|contact|ansprechpartner|team|ueber-uns|über uns|wir-ueber-uns", 5),
 ]
 FALLBACK_PATHS = ["/impressum", "/kontakt", "/karriere", "/ausbildung", "/jobs", "/team", "/ueber-uns"]
+# second round, only when no good e-mail was found yet: the Impressum must name one by law (§ 5 DDG)
+HUNT_PATHS = ["/impressum/", "/impressum.html", "/impressum.php", "/de/impressum", "/imprint", "/kontakt/",
+              "/kontakt.html", "/kontakt.php", "/de/kontakt", "/contact", "/datenschutz", "/datenschutzerklaerung"]
+HUNT_RE = re.compile(r"impressum|imprint|kontakt|contact|datenschutz|privacy|anfahrt|ansprechpartner|karriere|"
+                     r"jobs?\b|stellen|ausbildung|team|ueber-uns|about", re.I)
+BLOCK_CODES = (401, 403, 405, 406, 429, 451, 503)
+MAX_HUNT_PAGES = 6
 LINK_BOOST = r"pflege"   # set per section in run_search: links with this word are read first
 
 ROLE_WORDS = [
@@ -756,6 +771,8 @@ PERSON_RE = re.compile(
     rf"\b(Frau|Herr|Herrn)[ ]+((?:(?:Dr|Prof)\.[ ]*(?:med\.[ ]*)?)?(?:{NAME_TOKEN}[ ]+){{0,2}}{NAME_TOKEN})(?![\w-])")
 PLAIN_NAME_RE = re.compile(
     rf"^[ ]*[:\-–]?[ \n]*((?:(?:Dr|Prof)\.[ ]*)?{NAME_TOKEN}(?:[ ]+{NAME_TOKEN}){{1,2}})[ ]*(?:\n|$|,|\|)")
+NAME_BEFORE_RE = re.compile(
+    rf"(?:^|\n)[ ]*((?:(?:Dr|Prof)\.[ ]*)?{NAME_TOKEN}(?:[ ]+{NAME_TOKEN}){{1,2}})[ ]*(?:\n|[ ]*[,|–-][ ]*)[ ]*$")
 # words ending like this are nouns/adjectives, not surnames
 NOT_NAME_SUFFIX = re.compile(r"(ung|heit|keit|ion|tät|schaft|nis|zeiten|ives|iches|liche|lichen|ische|isches|"
                              r"üre|üren|menü|punkt|broschüren|nachweis|zentrum)$", re.I)
@@ -816,27 +833,94 @@ def decode_cfemail(hexstr: str) -> str:
         return ""
 
 
+SPELLED_RE = re.compile(
+    r"\b([A-Za-z0-9][\w.+-]{0,40})\s+(?:at|ät|bei)\s+([A-Za-z0-9][\w-]{1,60}(?:\s+(?:dot|punkt)\s+[\w-]{2,30})*)"
+    r"\s+(?:dot|punkt)\s+(de|com|net|org|eu|info|biz|berlin|hamburg|koeln|bayern|nrw)\b", re.I)
+
+
 def deobfuscate(text: str) -> str:
-    t = re.sub(r"\s*[\(\[\{<]\s*(?:at|ät|@)\s*[\)\]\}>]\s*", "@", text, flags=re.I)
-    t = re.sub(r"\s*[\(\[\{<]\s*(?:dot|punkt)\s*[\)\]\}>]\s*", ".", t, flags=re.I)
+    t = text.replace("＠", "@").replace("\u0040", "@")
+    t = re.sub(r"\s*[\(\[\{<]\s*(?:at|ät|@|et)\s*[\)\]\}>]\s*", "@", t, flags=re.I)
+    t = re.sub(r"\s*[\(\[\{<]\s*(?:dot|punkt|\.)\s*[\)\]\}>]\s*", ".", t, flags=re.I)
     t = re.sub(r"(\w)\s+@\s+(\w)", r"\1@\2", t)
+    t = re.sub(r"(\w)@\s*([\w-]+)\s*\.\s*(de|com|net|org|eu|info)\b", r"\1@\2.\3", t)
     return t
 
 
-def extract_emails(html: str, soup: BeautifulSoup, text: str) -> list[str]:
+def _spelled(m: re.Match) -> str:
+    host = re.sub(r"\s+(?:dot|punkt)\s+", ".", m.group(2), flags=re.I)
+    return f"{m.group(1)}@{host}.{m.group(3)}"
+
+
+def typo3_decrypt(enc: str) -> str:
+    """TYPO3 'linkTo_UnCryptMailto': the mailto link is shifted by a few letters."""
+    for offset in range(-3, 4):
+        out = []
+        for ch in enc:
+            n = ord(ch)
+            for lo, hi in ((0x2B, 0x3A), (0x40, 0x5A), (0x61, 0x7A)):
+                if lo <= n <= hi:
+                    n = lo + (n - lo + offset) % (hi - lo + 1)
+                    break
+            out.append(chr(n))
+        dec = "".join(out)
+        if dec.lower().startswith("mailto:"):
+            return dec[7:]
+    return ""
+
+
+def script_emails(html: str) -> list[str]:
+    """Addresses that only appear after JavaScript put them together."""
     found = []
+    for m in re.finditer(r"linkTo_UnCryptMailto\(\s*(?:%27|&#0?39;|['\"])(.*?)(?:%27|&#0?39;|['\"])", html):
+        found += EMAIL_RE.findall(typo3_decrypt(htmllib.unescape(urllib.parse.unquote(m.group(1)))))
+    # Joomla e-mail cloaking: addy = 'info' + '&#64;'; addy = addy + 'hotel' + '&#46;' + 'de';
+    for block in re.findall(r"<script[^>]*>(.*?)</script>", html, re.S | re.I):
+        if "addy" in block:
+            js = htmllib.unescape(block)
+            for var in dict.fromkeys(re.findall(r"\b(addy\d+)\s*=", js)):
+                parts = [p for st in re.findall(rf"\b{var}\s*=\s*([^;]*);", js) for p in re.findall(r"'([^']*)'", st)]
+                found += EMAIL_RE.findall("".join(parts))
+        if "String.fromCharCode" in block:
+            for codes in re.findall(r"String\.fromCharCode\(([\d,\s]+)\)", block):
+                try:
+                    found += EMAIL_RE.findall("".join(chr(int(c)) for c in codes.split(",") if c.strip()))
+                except ValueError:
+                    pass
+    # JSON-LD, data attributes, page-builder JSON (Wix, Jimdo, Webflow ...)
+    raw = htmllib.unescape(urllib.parse.unquote(html.replace("\\u0040", "@").replace("\\/", "/")))
+    found += EMAIL_RE.findall(raw)
+    return found
+
+
+def extract_emails(html: str, soup: BeautifulSoup, text: str, site_dom: str = "") -> list[str]:
+    found = []
+    # "info at hotel-krone dot de" (written out so robots cannot read it): only the site's own domain,
+    # so that ordinary sentences are never read as an address
+    for m in SPELLED_RE.finditer(text):
+        e = EMAIL_RE.findall(_spelled(m))
+        if (e and site_dom and registered_domain(e[0].split("@")[1]) == site_dom
+                and m.group(1).lower() not in ("sind", "ist", "wir", "uns", "sie", "mag", "bin", "und", "oder", "auch")):
+            found += e
     for a in soup.find_all("a", href=True):
         h = a["href"].strip()
         if h.lower().startswith("mailto:"):
             addr = urllib.parse.unquote(h[7:].split("?")[0]).strip()
-            found += EMAIL_RE.findall(addr)
+            found += EMAIL_RE.findall(deobfuscate(addr))
     for el in soup.select("[data-cfemail]"):
         found += EMAIL_RE.findall(decode_cfemail(el.get("data-cfemail", "")))
+    for el in soup.select("a[href*='/cdn-cgi/l/email-protection#']"):
+        found += EMAIL_RE.findall(decode_cfemail(el["href"].split("#", 1)[1]))
     found += EMAIL_RE.findall(deobfuscate(text))
+    found += script_emails(html)
     out, seen = [], set()
     for e in found:
         e = e.strip(".").lower()
-        if e.endswith(BAD_EMAIL_END) or any(b in e.split("@")[1] for b in BAD_EMAIL_DOM):
+        if e.startswith(("u003e", "u003c", "x3e")):
+            e = e[5:] if e.startswith("u00") else e[3:]
+        local, _, dom = e.partition("@")
+        if (not dom or e.endswith(BAD_EMAIL_END) or any(b in dom for b in BAD_EMAIL_DOM)
+                or re.search(r"\d+x\d*$|@\d|^[0-9a-f]{20,}$", e) or len(local) > 40):
             continue
         if e not in seen:
             seen.add(e)
@@ -969,6 +1053,12 @@ def find_contacts(text: str) -> list[tuple[int, bool, str]]:
                     pb = list(PERSON_RE.finditer(before))
                     if pb and len(before) - pb[-1].end() < 40:
                         person = f"{pb[-1].group(1).replace('Herrn', 'Herr')} {pb[-1].group(2)}"
+                    else:
+                        # team pages: "Max Müller" on one line, "Ausbildungsleiter" below it,
+                        # or "Max Müller, Inhaber" / "Max Müller | Küchenchef"
+                        nb = NAME_BEFORE_RE.search(before)
+                        if nb:
+                            person = nb.group(1)
             person = clean_person(person) if person else person
             if person and plausible_name(person):
                 near = bool(APPLY_NEAR_RE.search(text[max(0, m.start() - 250):m.end() + 250]))
@@ -1000,6 +1090,41 @@ def collect_links(soup: BeautifulSoup, base_url: str, site_dom: str) -> list[tup
             out[url] = (score, url, txt)
     return sorted(out.values(), key=lambda x: -x[0])
 
+
+def sitemap_urls(fetcher: Fetcher, root: str, site_dom: str, limit: int = 400) -> list[str]:
+    """Page addresses from the site's sitemap (named in robots.txt or at the usual place)."""
+    rp = fetcher.robots.get(root)
+    maps = list((rp.site_maps() if rp else None) or []) + [root + "/sitemap.xml", root + "/wp-sitemap.xml",
+                                                          root + "/sitemap_index.xml"]
+    urls: list[str] = []
+    fetched = 0
+    seen = set()
+    while maps and fetched < 4 and len(urls) < limit:
+        m = maps.pop(0)
+        if m in seen or registered_domain(urllib.parse.urlparse(m).netloc) != site_dom:
+            continue
+        seen.add(m)
+        if not fetcher.allowed(m):
+            continue
+        res = fetcher.get(m)
+        fetched += 1
+        if res["status"] != 200 or "<loc" not in res["text"][:20000]:
+            continue
+        locs = [htmllib.unescape(x.strip()) for x in re.findall(r"<loc>\s*([^<]+?)\s*</loc>", res["text"])]
+        subs = [x for x in locs if re.search(r"\.xml(\.gz)?$", x)]
+        # in a sitemap index the page lists come first, posts and products last
+        subs.sort(key=lambda x: (not re.search(r"page|seite", x, re.I), bool(re.search(r"post|product|news", x, re.I))))
+        maps = subs[:3] + maps if subs else maps
+        urls += [x for x in locs if x not in subs and registered_domain(urllib.parse.urlparse(x).netloc) == site_dom]
+        if not subs and urls:
+            break
+    return urls[:limit]
+
+
+JOBBOARD_DOMAINS = {"arbeitsagentur.de", "stepstone.de", "indeed.com", "indeed.de", "join.com", "personio.de",
+                    "softgarden.io", "softgarden.de", "jobs.de", "kimeta.de", "meinestadt.de", "azubiyo.de",
+                    "ausbildung.de", "aubi-plus.de", "jobware.de", "monster.de", "xing.com", "linkedin.com",
+                    "workwise.io", "heyjobs.co", "talents.studysmarter.de", "recruitee.com", "smartrecruiters.com"}
 
 # national/umbrella homepages that OSM mappers sometimes put on a local branch:
 # they are not the employer's own website, so contact data there would be wrong
@@ -1099,6 +1224,55 @@ class WebsiteFinder:
         self.cache.put("wikidata", qid, {"site": site})
         return site
 
+    reverse_budget = 400   # Nominatim asks for at most one request per second: keep it reasonable
+
+    def reverse_address(self, emp: Employer) -> None:
+        """Postcode and street from the map position, for entries mapped without an address."""
+        key = f"rev|{emp.lat:.5f}|{emp.lon:.5f}"
+        hit = None if self.refresh else self.cache.get("nominatim", key, API_CACHE_TTL * 8)
+        if hit is None:
+            with NOMINATIM_LOCK:
+                if WebsiteFinder.reverse_budget <= 0:
+                    return
+                WebsiteFinder.reverse_budget -= 1
+                wait = NOMINATIM_MIN_INTERVAL - (time.time() - NOMINATIM_LAST[0])
+                if wait > 0:
+                    time.sleep(wait)
+                gen = NET.outages
+                try:
+                    try:
+                        r = self.s.get("https://nominatim.openstreetmap.org/reverse", timeout=30, params={
+                            "lat": emp.lat, "lon": emp.lon, "format": "jsonv2", "zoom": 18,
+                            "addressdetails": 1, "accept-language": "de"})
+                    except requests.RequestException:
+                        if not NET.after_error(gen):
+                            raise
+                        r = self.s.get("https://nominatim.openstreetmap.org/reverse", timeout=30, params={
+                            "lat": emp.lat, "lon": emp.lon, "format": "jsonv2", "zoom": 18,
+                            "addressdetails": 1, "accept-language": "de"})
+                    a = r.json().get("address", {}) if r.status_code == 200 else None
+                except (requests.RequestException, ValueError):
+                    a = None
+                finally:
+                    NOMINATIM_LAST[0] = time.time()
+            if a is None:
+                return
+            hit = {"postcode": a.get("postcode", ""), "street": a.get("road", ""),
+                   "housenumber": a.get("house_number", ""),
+                   "city": a.get("city") or a.get("town") or a.get("village") or a.get("municipality", "")}
+            self.cache.put("nominatim", key, hit)
+        t = emp.tags
+        if hit.get("postcode") and re.fullmatch(r"\d{5}", hit["postcode"]):
+            t["addr:postcode"] = hit["postcode"]
+            if hit.get("street") and not t.get("addr:street"):
+                t["addr:street"] = hit["street"]
+            if hit.get("city") and not t.get("addr:city"):
+                t["addr:city"] = hit["city"]
+            if not emp.address:
+                street = f"{hit.get('street', '')} {hit.get('housenumber', '')}".strip()
+                emp.address = ", ".join(x for x in (street, f"{hit['postcode']} {hit.get('city', '')}".strip()) if x)
+                emp.notes.append("address taken from the map position (approximate)")
+
     def verify(self, emp: Employer, url: str) -> str:
         """Return why the site belongs to this employer, or '' if it cannot be shown.
         The employer's postcode plus street (or plus its distinctive name) must be on
@@ -1149,8 +1323,16 @@ class WebsiteFinder:
                 if site:
                     emp.website, emp.website_source = normalize_website(site), f"Wikidata {t[k]} ({k})"
                     return
-        # 3. domain check: try obvious .de domains, accept only if the site shows
+        # 3. the domain of its own e-mail address (from the map entry or its job ad)
+        for mail in (emp.osm_email.split(";")[0], emp.email):
+            dom = registered_domain(mail.strip().split("@")[-1]) if "@" in mail else ""
+            if dom and dom not in FREEMAIL and dom not in UMBRELLA_DOMAINS and dom not in JOBBOARD_DOMAINS:
+                emp.website, emp.website_source = f"https://{dom}/", f"domain of its e-mail address {mail.strip()}"
+                return
+        # 4. domain check: try obvious .de domains, accept only if the site shows
         #    this employer's postcode and street. Nothing is accepted on the name alone.
+        if not t.get("addr:postcode") and emp.lat:
+            self.reverse_address(emp)
         if not t.get("addr:postcode") and not emp.phone:
             emp.notes.append("no website found (no postcode/phone in OSM to verify a domain)")
             return
@@ -1171,6 +1353,83 @@ class WebsiteFinder:
                 emp.website, emp.website_source = hit["url"], f"domain check: {hit['why']}"
                 return
         emp.notes.append("no website found (OSM, Wikidata, domain check)")
+
+
+# --------------------------------------------------------------------------
+# does the e-mail's domain take mail at all? (DNS check; nothing is sent)
+# --------------------------------------------------------------------------
+
+DOH_URLS = ("https://cloudflare-dns.com/dns-query", "https://dns.google/resolve")
+
+
+class MailCheck:
+    def __init__(self, cache: DiskCache):
+        self.cache = cache
+        self.s = requests.Session()
+        self.s.headers.update({"User-Agent": USER_AGENT, "Accept": "application/dns-json"})
+        self.lock = threading.Lock()
+        self.mem: dict[str, bool | None] = {}
+
+    def _query(self, name: str, rtype: str) -> list | None:
+        for url in DOH_URLS:
+            gen = NET.outages
+            try:
+                try:
+                    r = self.s.get(url, params={"name": name, "type": rtype}, timeout=15)
+                except requests.RequestException:
+                    if not NET.after_error(gen):
+                        raise
+                    r = self.s.get(url, params={"name": name, "type": rtype}, timeout=15)
+                d = r.json()
+            except (requests.RequestException, ValueError):
+                continue
+            if d.get("Status") == 3:        # NXDOMAIN: the domain does not exist
+                return []
+            if d.get("Status") == 0:
+                return [a for a in d.get("Answer", []) if a.get("type") in (15, 1, 5)]
+        return None                          # could not ask: no judgement
+
+    def accepts_mail(self, domain: str) -> bool | None:
+        domain = domain.lower().strip(".")
+        if domain in FREEMAIL:
+            return True
+        with self.lock:
+            if domain in self.mem:
+                return self.mem[domain]
+        hit = self.cache.get("mx", domain, 30 * 24 * 3600)
+        if hit is not None:
+            ok = hit["ok"]
+        else:
+            mx = self._query(domain, "MX")
+            if mx is None:
+                return None
+            ok = bool(mx)
+            if not ok:   # no MX: mail is delivered to the A record, if there is one
+                a = self._query(domain, "A")
+                if a is None:
+                    return None
+                ok = bool(a)
+            self.cache.put("mx", domain, {"ok": ok})
+        with self.lock:
+            self.mem[domain] = ok
+        return ok
+
+    def check(self, emp: Employer) -> None:
+        if not emp.email:
+            return
+        dom = emp.email.split("@")[-1]
+        if self.accepts_mail(dom) is not False:
+            return
+        bad = emp.email
+        for alt in emp.other_emails.split():
+            if self.accepts_mail(alt.split("@")[-1]):
+                emp.email = alt
+                emp.other_emails = " ".join(e for e in emp.other_emails.split() if e != alt)
+                emp.notes.append(f"{bad} cannot receive mail (its domain has no mail server): using {alt}")
+                return
+        emp.notes.append(f"{bad}: the domain {dom} has no mail server, the e-mail would come back. "
+                         f"Call instead or use the contact form")
+        emp.email_dead = True
 
 
 def from_ad(source: str) -> bool:
@@ -1209,17 +1468,26 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
         emp.notes.append("robots.txt disallows crawling")
         return
     first = fetcher.get(start)
+    tried = [first]
     if first["status"] != 200 or not first["text"]:
-        # try http/https or root page
-        alt = start.replace("https://", "http://", 1) if start.startswith("https://") else start
-        root = f"{p0.scheme}://{p0.netloc}/"
-        for u in dict.fromkeys([root, alt]):
+        # try the root page, https/http and with/without www
+        host = p0.netloc
+        other_host = host[4:] if host.startswith("www.") else "www." + host
+        alts = [f"{p0.scheme}://{host}/", f"https://{host}/", f"http://{host}/",
+                f"https://{other_host}/", f"http://{other_host}/"]
+        for u in dict.fromkeys(alts):
             if u != start and fetcher.allowed(u):
                 first = fetcher.get(u)
+                tried.append(first)
                 if first["status"] == 200 and first["text"]:
                     break
     if first["status"] != 200 or not first["text"]:
-        emp.notes.append(f"website not reachable ({first.get('error') or first['status']})")
+        codes = [t["status"] for t in tried]
+        if any(c in BLOCK_CODES for c in codes):
+            code = next(c for c in codes if c in BLOCK_CODES)
+            emp.notes.append(f"website blocks automatic reading (HTTP {code}): open it yourself")
+        else:
+            emp.notes.append(f"website not reachable ({first.get('error') or first['status']})")
         return
     # follow redirects to a new domain (e.g. old domain -> Träger domain)
     final_dom = registered_domain(urllib.parse.urlparse(first["final_url"]).netloc)
@@ -1232,37 +1500,52 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
     emails: dict[str, tuple] = {}    # address -> (score, page, page kind, next to application words)
     town = town_slug(emp)
     contacts: list[tuple[int, int, str, str]] = []
+    forms: list[tuple[int, str]] = []
     pages = 0
-    fallback_added = False
 
-    while queue and pages < MAX_PAGES_PER_SITE:
-        queue.sort(key=lambda x: -x[0])
-        _, url, ltxt = queue.pop(0)
+    def read(url: str, ltxt: str) -> list | None:
+        """Read one page of the site; returns its links, or None if it could not be read."""
+        nonlocal pages
         key = url.rstrip("/").lower()
         if key in visited:
-            continue
+            return None
         visited.add(key)
         if url != first["final_url"]:
             if not fetcher.allowed(url):
-                continue
+                return None
             res = fetcher.get(url)
         else:
             res = first
         if res["status"] != 200 or not res["text"]:
-            continue
+            return None
+        if registered_domain(urllib.parse.urlparse(res["final_url"]).netloc) != site_dom:
+            return None     # redirected to another site (booking portal, Facebook ...)
         pages += 1
         visited.add(res["final_url"].rstrip("/").lower())
         src = res["final_url"]
         kind = page_kind(src, ltxt)
         soup = BeautifulSoup(res["text"], "html.parser")
         links = collect_links(soup, src, site_dom)
+        for f in ([] if re.search(r"datenschutz|privacy|impressum|anfahrt|agb", src, re.I) else soup.find_all("form")):
+            if f.find("textarea") and not re.search(r"search|suche|newsletter|login|comment", str(f.attrs), re.I):
+                forms.append(({"kontakt": 0, "karriere": 1, "ausbildung": 1}.get(kind, 2), src))
+                break
         text = page_text(soup)
 
         offtopic = OFFTOPIC_PAGE_RE.search(urllib.parse.urlparse(src).path.lower())
-        for e in extract_emails(res["text"], soup, text):
+        privacy = re.search(r"datenschutz|privacy", urllib.parse.urlparse(src).path, re.I)
+        low_text, low_html = text.lower(), res["text"].lower()
+        for e in extract_emails(res["text"], soup, text, site_dom):
+            own = registered_domain(e.split("@")[1]) == site_dom
+            if privacy and not own:
+                continue    # the outside data-protection officer, not the employer
+            if not own and e not in low_text and "mailto:" + e not in low_html:
+                continue    # only hidden in some script of another company (widget, plug-in)
             near = email_near_apply(e, text) and not offtopic
             mkind = "offtopic" if offtopic else kind
             sc = score_email(e, site_dom, mkind, near, town)
+            if e not in text.lower() and not near:
+                sc -= 3     # only in the page code, not in the visible text
             if e not in emails or emails[e][0] < sc:
                 emails[e] = (sc, src, mkind, near)
 
@@ -1284,17 +1567,47 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
             fl = find_flag(text, HOUSING_RE)
             if fl:
                 emp.housing, emp.housing_source = fl[:200], src
+        return links
 
+    root = f"{urllib.parse.urlparse(first['final_url']).scheme}://{urllib.parse.urlparse(first['final_url']).netloc}"
+    fallback_added = False
+    while queue and pages < MAX_PAGES_PER_SITE:
+        queue.sort(key=lambda x: -x[0])
+        _, url, ltxt = queue.pop(0)
+        links = read(url, ltxt)
+        if links is None:
+            continue
         for sc, u, t in links:
             if u.rstrip("/").lower() not in visited:
                 queue.append((sc, u, t))
         if not fallback_added and pages == 1:
             fallback_added = True
-            root = f"{urllib.parse.urlparse(src).scheme}://{urllib.parse.urlparse(src).netloc}"
             have = " ".join(u for _, u, _ in links).lower()
             for path in FALLBACK_PATHS:
                 if path.strip("/") not in have:
                     queue.append((1, root + path, ""))
+
+    # 2nd round: no usable e-mail (or no person) yet. Look for the Impressum, Kontakt
+    # and team pages in the sitemap and at the usual addresses. Sites built with
+    # JavaScript menus often have no normal links at all.
+    def good_mail() -> bool:
+        return any(sc >= 15 for sc, *_ in emails.values())
+    if not good_mail() or not contacts:
+        cands = [(sc, u, t) for sc, u, t in queue if u.rstrip("/").lower() not in visited]
+        for u in sitemap_urls(fetcher, root, site_dom):
+            if HUNT_RE.search(urllib.parse.urlparse(u).path):
+                sc = max([w for pat, w in LINK_KEYWORDS if re.search(pat, u.lower())] or [1])
+                cands.append((sc + 1, u, ""))
+        cands += [(0, root + p, "") for p in HUNT_PATHS]
+        cands.sort(key=lambda x: -x[0])
+        hunted = 0
+        for sc, u, t in cands:
+            if hunted >= MAX_HUNT_PAGES or (good_mail() and contacts):
+                break
+            if u.rstrip("/").lower() in visited:
+                continue
+            if read(u, t) is not None:
+                hunted += 1
 
     # 1. the person to write to (a person whose own address is on the site counts more)
     if contacts and (not emp.contact or from_ad(emp.contact_source)):
@@ -1314,6 +1627,12 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
             set_email(emp, best, src, [e for e, _, _ in ranked[1:6]])
         else:
             emp.other_emails = " ".join(dict.fromkeys(e for e, _, _ in ranked[1:6] if e != emp.email))
+    if forms and not emp.email:
+        forms.sort()
+        emp.contact_form = forms[0][1]
+        emp.notes.append(f"no e-mail on the website, only a contact form: {forms[0][1]}")
+    elif forms:
+        emp.contact_form = sorted(forms)[0][1]
     emp.notes.append(f"{pages} pages checked")
 
 
@@ -1368,6 +1687,10 @@ def score_employer(e: Employer) -> int:
         s += 1
     if any(m.startswith("core") or m.startswith("ad") for m in e.match):
         s += 1
+    if e.email_dead:
+        s -= 3
+    if any("permanently closed" in n for n in e.notes):
+        s -= 10
     if "kein Arbeitgeber" in e.type:
         s -= 6
     if any("Zeitarbeit" in n or "Personalvermittlung" in n for n in e.notes):
@@ -1384,7 +1707,7 @@ def employer_to_row(e: Employer) -> dict:
         "ad_title": ad.get("title", ""), "ad_url": ad.get("url", ""), "ad_start": ad.get("start", ""),
         "ad_count": str(len(e.ads)) if e.ads else "",
         "international": e.international, "housing": e.housing,
-        "match": " | ".join(e.match), "website_source": e.website_source, "osm_email": e.osm_email,
+        "match": " | ".join(e.match), "website_source": e.website_source, "osm_email": e.osm_email, "contact_form": e.contact_form,
         "email_source": e.email_source, "contact_source": e.contact_source,
         "evidence_source": e.evidence_source, "evidence_text": e.evidence_text,
         "international_source": e.international_source, "housing_source": e.housing_source,
@@ -1634,9 +1957,10 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
 # resume: remember what was found on each website
 # --------------------------------------------------------------------------
 
+UNREAD_NOTES = ("website not reachable", "website blocks automatic reading")
 CRAWL_FIELDS = ("email", "email_source", "other_emails", "contact", "contact_source", "evidence",
                 "evidence_source", "evidence_text", "international", "international_source",
-                "housing", "housing_source")
+                "housing", "housing_source", "contact_form")
 
 
 def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskCache, refresh: bool) -> bool:
@@ -1646,8 +1970,16 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
     if hit is None:
         before = {k: getattr(emp, k) for k in CRAWL_FIELDS}
         n0 = len(emp.notes)
-        gen = NET.outages
-        crawl_employer(emp, fetcher, profile)
+        for attempt in range(3):
+            gen = NET.outages
+            crawl_employer(emp, fetcher, profile)
+            if NET.outages == gen:
+                break
+            # the internet dropped while this site was read: read it again now that it is back
+            # (pages already read come from memory, so this is quick)
+            for k, v in before.items():
+                setattr(emp, k, v)
+            del emp.notes[n0:]
         found = {k: getattr(emp, k) for k in CRAWL_FIELDS
                  if getattr(emp, k) != before[k] and not k.startswith(("email", "contact", "other_emails"))}
         # remember what the website itself says (not what came from the ad)
@@ -1658,7 +1990,7 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
         site_others = [e for e in emp.other_emails.split() if e not in before["other_emails"].split()]
         if site_others:
             found["other_emails"] = " ".join(site_others)
-        unreachable = any(n.startswith("website not reachable") for n in emp.notes[n0:])
+        unreachable = any(n.startswith(UNREAD_NOTES) for n in emp.notes[n0:])
         if unreachable or NET.outages != gen:
             return False   # not remembered: the next run tries this website again
         cache.put("result", key, {"found": found, "notes": emp.notes[n0:]})
@@ -1721,6 +2053,9 @@ def main(argv=None) -> int:
     ap.add_argument("--refresh", action="store_true", help="ignore everything cached")
     ap.add_argument("--narrow", action="store_true", help="only the core tags; default is the broad search")
     ap.add_argument("--no-find-websites", action="store_true", help="do not look for missing websites")
+    ap.add_argument("--google-key", default=os.environ.get("JOBFINDER_GOOGLE_KEY", ""),
+                    help="optional Google Places API key: finds websites OSM does not know")
+    ap.add_argument("--google-limit", type=int, default=900, help="max Google requests per month (default 900)")
     args = ap.parse_args(argv)
 
     if args.germany:
@@ -1736,7 +2071,7 @@ def main(argv=None) -> int:
         run_search(args.profile, place, out, broad=not args.narrow, find_websites=not args.no_find_websites,
                    crawl=not args.no_crawl, workers=args.workers, delimiter=args.delimiter,
                    refresh=args.refresh, max_sites=args.max_sites, use_ads=not args.no_ads,
-                   zeitarbeit=args.zeitarbeit)
+                   zeitarbeit=args.zeitarbeit, places_key=args.google_key, places_limit=args.google_limit)
     except LookupError as ex:
         log(str(ex))
         return 1
@@ -1746,6 +2081,7 @@ def main(argv=None) -> int:
 def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, find_websites: bool = True,
                crawl: bool = True, workers: int = 0, delimiter: str = ";", refresh: bool = False,
                max_sites: int = 0, use_ads: bool = True, zeitarbeit: bool = False,
+               places_key: str = "", places_limit: int = 900,
                stop: threading.Event | None = None) -> list[dict]:
     """The whole pipeline. Saves `out` while it runs; returns the final rows."""
     global TYPE_RANK, DOMAIN_GENERIC_EXTRA, DOMAIN_PREFIXES, LINK_BOOST, EMAIL_DEPT_RE, EMAIL_SCHOOL_RE
@@ -1910,6 +2246,7 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
             fetcher.stop = stop
             prio = lambda e: (not e.ads, e.type not in profile.priority_types, TYPE_RANK.get(e.type, 99))
             missing = sorted([e for e in emps if not e.website], key=prio)
+            WebsiteFinder.reverse_budget = 300 if big else 400
             if missing and find_websites:
                 cap = 1500 if big else len(missing)
                 log(f"looking for websites of {min(cap, len(missing))} of {len(missing)} employers without one ...")
@@ -1917,6 +2254,41 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
                 for _ in run_pool(finder.find, missing[:cap], "Websites suchen"):
                     pass
                 log(f"  found {sum(1 for e in missing if e.website)} websites")
+                emps = merge_by_website(emps)
+            still = [e for e in missing if not e.website]
+            if still and places_key:
+                pc = places.PlacesClient(places_key, places_limit, cache, CACHE_DIR, USER_AGENT, net=NET, log=log)
+                left = max(0, places_limit - pc.used_this_month())
+                status("google", "busy", f"sucht {min(left, len(still))} Websites bei Google")
+                log(f"Google Places: looking up {len(still)} employers without website "
+                    f"({pc.used_this_month()} of {places_limit} requests used this month) ...")
+
+                def g_find(e: Employer) -> None:
+                    where = e.address or e.tags.get("addr:city", "") or place.get("city", "")
+                    g = pc.lookup(e.name, e.lat, e.lon, where, f"{e.osm_ids[0] if e.osm_ids else e.name}")
+                    if not g:
+                        return
+                    if g.get("status") == "CLOSED_PERMANENTLY":
+                        e.notes.append("Google: permanently closed (dauerhaft geschlossen)")
+                    elif g.get("status") == "CLOSED_TEMPORARILY":
+                        e.notes.append("Google: temporarily closed")
+                    if g.get("website") and registered_domain(urllib.parse.urlparse(g["website"]).netloc) \
+                            not in UMBRELLA_DOMAINS | JOBBOARD_DOMAINS:
+                        e.website, e.website_source = normalize_website(g["website"]), "Google Places"
+                        e.notes = [n for n in e.notes if not n.startswith("no website")]
+                    if g.get("phone") and not e.phone:
+                        e.phone = g["phone"]
+                    if g.get("address") and not e.address:
+                        e.address = g["address"].replace(", Deutschland", "")
+                for _ in run_pool(g_find, still, "Google Places"):
+                    pass
+                found_g = sum(1 for e in still if e.website)
+                if pc.disabled:
+                    status("google", "error", pc.disabled)
+                else:
+                    status("google", "ok", f"{found_g} Websites gefunden, {pc.used_this_month()} von "
+                                           f"{places_limit} Abfragen diesen Monat")
+                log(f"  Google Places: {found_g} websites found ({pc.asked} new requests)")
                 emps = merge_by_website(emps)
             for e in emps:
                 if not e.website and not any(n.startswith("no website") for n in e.notes):
@@ -1931,16 +2303,33 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
             for e in run_pool(lambda emp: crawl_cached(emp, fetcher, profile, cache, refresh), todo,
                               "Websites lesen"):
                 n += 1
-                bad += any(x.startswith("website not reachable") for x in e.notes)
+                bad += any(x.startswith(UNREAD_NOTES) for x in e.notes)
                 if n >= 8 and bad == n:
                     status("web", "error", f"Keine der {n} Websites erreichbar. Internetverbindung prüfen.")
                 else:
                     status("web", "warn" if bad > n / 2 and n >= 8 else "ok",
-                           f"{n - bad} von {n} gelesen" + (f", {bad} nicht erreichbar" if bad else ""))
+                           f"{n - bad} von {n} gelesen" + (f", {bad} nicht lesbar" if bad else ""))
                 log(f"  [{n}/{len(todo)}] {e.name[:50]:50} email={'yes' if e.email else '-':3} "
                     f"trains={e.evidence}")
                 if n % 25 == 0:
                     save_now()
+
+        # e-mail mapped in OpenStreetMap: used when the website names none
+        for e in emps:
+            if not e.email and e.osm_email:
+                e.email, e.email_source = e.osm_email.split(";")[0].strip().lower(), "OpenStreetMap (map entry)"
+            elif e.osm_email and e.osm_email.lower() not in (e.email + " " + e.other_emails):
+                e.other_emails = " ".join(dict.fromkeys([*e.other_emails.split(), e.osm_email.split(";")[0].lower()]))
+        # does each address's domain take mail at all? (DNS lookup only)
+        with_mail = [e for e in emps if e.email]
+        if with_mail:
+            log(f"checking that the {len(with_mail)} e-mail domains can receive mail ...")
+            mc = MailCheck(cache)
+            for _ in run_pool(mc.check, with_mail, "E-Mail-Adressen prüfen"):
+                pass
+            dead = sum(1 for e in with_mail if e.email_dead)
+            if dead:
+                log(f"  {dead} addresses cannot receive mail (see notes)")
     finally:
         # employers sharing one application address are one Betrieb for HR
         by_mail: dict[str, list[Employer]] = {}

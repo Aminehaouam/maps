@@ -100,15 +100,32 @@ Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
    their own row. Ad texts are read for e-mail, contact, temp-agency flag.
 4. **Duplicates** removed (same or similar name nearby, same website, same
    address); only nearby places are compared, so it scales to all of Germany.
-5. **Websites**: missing ones are looked up (operator website, Wikidata, or a
-   `.de` domain that shows the employer's postcode + street or phone). Then the
-   employer's own site is read, up to 10 pages (start, Ausbildung, Karriere,
-   Jobs, Impressum, Kontakt), robots.txt respected, 1.5 s between requests per
-   host.
-   * **email**: copied from the site or ad, never guessed; application
-     addresses (bewerbung@, karriere@ …) preferred.
+5. **Websites**: missing ones are looked up (operator website, Wikidata, the
+   domain of the employer's own e-mail in OSM or its ad, or a `.de` domain that
+   shows the employer's postcode + street or phone; entries mapped without an
+   address get postcode and street from their map position first). Optional:
+   **Google Places** with your own API key (see below). Then the employer's own
+   site is read, up to 10 pages (start, Ausbildung, Karriere, Jobs, Impressum,
+   Kontakt). If that gives no usable e-mail or no contact person, a second round
+   reads up to 6 more pages found in the sitemap or at the usual addresses
+   (`/impressum`, `/kontakt.html`, `/datenschutz` …). robots.txt respected,
+   1.5 s between requests per host.
+   * **email**: copied from the site, ad or OSM entry, never guessed;
+     application addresses (bewerbung@, karriere@ …) preferred. Hidden
+     addresses are decoded: `info (at) … (punkt) de`, `info at … dot de` (own
+     domain only), Cloudflare and TYPO3 encryption, Joomla cloaking,
+     JavaScript and page-builder JSON. Each address's domain is checked for a
+     mail server (DNS only, nothing is sent); an address that would bounce is
+     replaced by another one from the site, or marked.
+   * **contact form**: when a site has no e-mail but a contact form, its link
+     is shown.
    * **contact**: a person named next to a role (Ausbildungsleitung, Personal,
-     Betriebsleitung, Geschäftsführung …).
+     Betriebsleitung, Geschäftsführung …), also in team layouts with the name
+     above the role.
+   * Sites that refuse automated reading (HTTP 403/405/429 …) are marked
+     "blocks automatic reading": open them yourself; they are tried again on
+     the next run. If the internet drops while a site is read, that site is
+     read again as soon as the connection is back.
    * **evidence**: `yes` only if a page or ad says they train (or hire, for
      the job section) for this job, with the sentence and page as proof.
 6. **CSV** `<section>_<place>.csv`, saved every few minutes while running.
@@ -117,11 +134,23 @@ Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
 
 `name, type, address, website, email, contact, evidence, status, status_date,
 my_notes, score, ad_title, ad_url, ad_start, ad_count, international, housing,
-match, …sources…, other_emails, osm_email, phone, notes, osm_ids, lat, lon`.
+match, …sources…, other_emails, osm_email, contact_form, phone, notes, osm_ids, lat, lon`.
 
 `status`, `status_date` and `my_notes` are yours. On every later run they are
 kept (matched by OSM id / ad number, else by name + address). Rows you gave a
 status or a note are kept even if a later run no longer finds them.
+
+## Google Places (optional)
+
+In the app's settings you can paste a Google API key with the **Places API
+(New)** enabled. JobFinder then asks Google only for employers that still
+have no website after all free sources, accepts a result only if it is within
+300 m and has the same name, and also fills in the phone number and marks
+businesses Google lists as permanently closed. Requests are counted per month
+(`places_usage.json` in the cache folder) and stop at your limit (default
+900); answers are kept for 30 days. Google requires a billing account; check
+the current free monthly allowance and prices in the Google Cloud Console.
+Command line: `--google-key KEY --google-limit 900` (or `JOBFINDER_GOOGLE_KEY`).
 
 ## Caching / resume
 

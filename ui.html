@@ -172,7 +172,7 @@ main { display: grid; grid-template-columns: minmax(360px, 44%) 1fr; min-height:
 textarea.mynotes { width: 100%; max-width: 760px; min-height: 80px; border: 1px solid var(--line); border-radius: var(--r-s); padding: 8px 10px; font: inherit; font-size: 14.5px; resize: vertical; background: var(--surface); }
 pre.mail { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-s); padding: 12px 14px; white-space: pre-wrap; font: 14px/1.5 var(--body); margin: 8px 0 0; max-width: 70ch; }
 .since { color: var(--ink-3); font-size: 13.5px; margin-top: 8px; }
-.opt input[type=text] { flex: 1; border: 1px solid var(--line); border-radius: var(--r-s); padding: 6px 10px; }
+.opt input[type=text], .opt input[type=password], .opt input[type=number] { flex: 1; border: 1px solid var(--line); border-radius: var(--r-s); padding: 6px 10px; font: inherit; }
 .nomail { color: var(--ink-3); font-size: 12.5px; }
 .status-beworben { background: var(--s-beworben-bg); color: var(--s-beworben); }
 .status-antwort { background: var(--s-antwort-bg); color: var(--s-antwort); }
@@ -362,6 +362,7 @@ body.empty .bar { display: none; }
       <button class="chip" data-f="ad" aria-pressed="false">Mit Stellenanzeige <b id="c-ad">0</b></button>
       <button class="chip" data-f="intl" aria-pressed="false">International <b id="c-intl">0</b></button>
       <button class="chip" data-f="open" aria-pressed="false">Noch offen <b id="c-open">0</b></button>
+      <button class="chip" data-f="manual" aria-pressed="false" title="Ohne E-Mail, aber mit Website, Formular oder Telefon: kurz selbst nachsehen oder anrufen">Selbst nachsehen <b id="c-manual">0</b></button>
       <button class="chip warn" data-f="follow" aria-pressed="false">Nachfassen <b id="c-follow">0</b></button>
       <button class="chip" data-f="done" aria-pressed="false">Mit Status <b id="c-done">0</b></button>
       <span class="spacer"></span>
@@ -397,6 +398,15 @@ body.empty .bar { display: none; }
       <span>Breite Suche<small>Auch verwandte Betriebe, die oft ausbilden oder einstellen (z. B. Rehakliniken, Industrie, Stadtwerke, Cafés mit Küche). Etwas mehr unpassende Einträge.</small></span></label>
     <label class="opt"><input type="checkbox" id="optFind">
       <span>Fehlende Websites suchen<small>Für Betriebe ohne Website in OpenStreetMap. Eine Website zählt nur, wenn dort Adresse oder Telefonnummer des Betriebs steht.</small></span></label>
+    <div class="opt" style="display:block">
+      <span>Google Places (freiwillig)<small>Mit deinem eigenen Google-API-Schlüssel findet JobFinder Websites und Telefonnummern von Betrieben, die OpenStreetMap nicht kennt, und erkennt dauerhaft geschlossene Betriebe. Ohne Schlüssel läuft alles wie bisher. Google verlangt dafür ein Konto mit Zahlungsdaten; mit einer Grenze unter dem kostenlosen Monatskontingent (laut Google ca. 1.000 Abfragen) sollte nichts anfallen. Prüf die aktuellen Preise in der Google Cloud Console.</small></span>
+      <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+        <input type="password" id="optGKey" placeholder="API-Schlüssel einfügen" autocomplete="off" style="flex:1;min-width:200px">
+        <label style="display:flex;gap:6px;align-items:center;font-size:13.5px">Max. pro Monat <input type="number" id="optGLimit" min="0" max="100000" step="50" style="width:90px"></label>
+      </div>
+      <p class="since" id="gUsage" style="margin:6px 0 0"></p>
+      <p class="since" style="margin:2px 0 0">Schlüssel löschen: Feld leer lassen und Enter drücken.</p>
+    </div>
     <div class="folder"><code id="folder"></code><button class="btn" id="pickFolder">Ordner wählen</button><button class="btn" id="openFolder">Öffnen</button></div>
     <div class="actions" style="margin-top:18px">
       <button class="btn" id="openExcel">Aktuelle Liste in Excel öffnen</button>
@@ -470,6 +480,13 @@ function noteDe(n) {
     [/^no website in OSM$/, () => "Keine Website in OpenStreetMap"],
     [/^no website found.*$/, () => "Keine Website gefunden"],
     [/^robots\.txt disallows crawling$/, () => "Die Website erlaubt kein automatisches Lesen"],
+    [/^website blocks automatic reading.*$/, () => "Die Website blockiert automatisches Lesen. Öffne sie selbst und schau ins Impressum: dort muss eine E-Mail-Adresse stehen."],
+    [/^no e-mail on the website, only a contact form: .*$/, () => "Keine E-Mail-Adresse auf der Website, nur ein Kontaktformular."],
+    [/^address taken from the map position.*$/, () => "Adresse aus der Kartenposition ermittelt (ungefähr)."],
+    [/^(\S+) cannot receive mail .*: using (\S+)$/, (m) => `${m[1]} kann keine Mails empfangen (kein Mailserver). Stattdessen: ${m[2]}`],
+    [/^(\S+): the domain (\S+) has no mail server.*$/, (m) => `Achtung: ${m[1]} kann keine Mails empfangen (${m[2]} hat keinen Mailserver). Die Mail käme zurück. Ruf lieber an oder nutze das Kontaktformular.`],
+    [/^Google: permanently closed.*$/, () => "Laut Google dauerhaft geschlossen."],
+    [/^Google: temporarily closed$/, () => "Laut Google vorübergehend geschlossen."],
     [/^website not reachable.*$/, () => "Website war nicht erreichbar. Bei der nächsten Suche wird sie automatisch nochmal versucht."],
     [/^OSM website is the (.+) umbrella homepage.*$/, (m) => `In OpenStreetMap steht nur die Seite der Dachorganisation (${m[1]})`],
     [/^not in latest run$/, () => "Bei der letzten Suche nicht mehr gefunden"],
@@ -517,6 +534,7 @@ function rowMatches(r, f) {
   if (f === "open") return !r.status;
   if (f === "follow") return needsFollow(r);
   if (f === "done") return !!r.status;
+  if (f === "manual") return !r.email && !r.status && !!(r.website || r.contact_form || r.phone);
   return true;
 }
 function visible() {
@@ -530,7 +548,7 @@ function visible() {
   return out;
 }
 function counts() {
-  for (const f of ["all", "mail", "trains", "ad", "intl", "open", "follow", "done"])
+  for (const f of ["all", "mail", "trains", "ad", "intl", "open", "manual", "follow", "done"])
     $("#c-" + f).textContent = rows.filter((r) => rowMatches(r, f)).length;
 }
 function renderList() {
@@ -564,6 +582,8 @@ function select(i, scroll) {
 function anrede(contact) {
   const m = (contact || "").match(/\b(Frau|Herr)\s+(?:Dr\.\s+)?([^()]+?)\s*(?:\(|$)/);
   if (m) { const last = m[2].trim().split(/\s+/).pop(); return m[1] === "Frau" ? `Sehr geehrte Frau ${last},` : `Sehr geehrter Herr ${last},`; }
+  const n = (contact || "").replace(/\s*\(.*$/, "").trim();
+  if (/^(?:(?:Dr|Prof)\.\s*)?[A-ZÄÖÜ][\wäöüß-]+(?:\s+[A-ZÄÖÜ][\wäöüß-]+){1,2}$/.test(n)) return `Guten Tag ${n},`;
   return "Sehr geehrte Damen und Herren,";
 }
 function mailText(r) {
@@ -572,7 +592,7 @@ function mailText(r) {
 }
 
 /* ---------- detail ---------- */
-function link(url, text) { return url ? `<a href="#" data-url="${esc(url)}">${esc(text || url)}</a>` : ""; }
+function link(url, text) { return !url ? "" : /^https?:/.test(url) ? `<a href="#" data-url="${esc(url)}">${esc(text || url)}</a>` : esc(url); }
 function liveView(s) {
   const done = [];
   for (const l of s.logs) {
@@ -616,6 +636,7 @@ function renderDetail() {
     <div class="section">
       <h2>E-Mail</h2>
       ${r.email ? `
+        ${/has no mail server/.test(r.notes || "") ? `<p class="callout red" style="margin:0 0 8px">Diese Adresse kann keine Mails empfangen: die Domain hat keinen Mailserver. Ruf lieber an${r.contact_form ? " oder nutze das Kontaktformular" : ""}.</p>` : ""}
         <div class="email">${esc(r.email)}</div>
         <div class="actions">
           <button class="btn primary" data-url="${esc(mailto)}" style="padding:7px 14px;font-size:14px">Bewerbung schreiben</button>
@@ -625,8 +646,9 @@ function renderDetail() {
         </div>
         <div class="source">Gefunden auf ${link(r.email_source)}</div>
         ${other.length ? `<div class="source">Weitere Adressen: ${other.map(esc).join(", ")}</div>` : ""}`
-      : `<p class="empty-note">${r.website ? "Auf der Website steht keine E-Mail-Adresse, die gelesen werden konnte. Oft gibt es dort ein Bewerbungsformular, oder ruf an und frag nach der richtigen Adresse." : "Für diesen Betrieb ist keine Website bekannt. Such ihn im Internet oder ruf an."}</p>
-         <div class="actions">${r.website ? `<button class="btn" data-url="${esc(r.website)}">Website öffnen</button>` : ""}
+      : `<p class="empty-note">${/blocks automatic reading/.test(r.notes || "") ? "Die Website lässt sich nicht automatisch lesen. Öffne sie und schau ins Impressum: dort muss laut Gesetz eine E-Mail-Adresse stehen." : r.contact_form ? "Auf der Website steht keine E-Mail-Adresse, aber es gibt ein Kontaktformular. Bewirb dich darüber kurz und frag nach der richtigen Adresse für deine Unterlagen, oder ruf an." : r.website ? "Auf der Website steht keine E-Mail-Adresse, die gelesen werden konnte. Schau ins Impressum oder ruf an und frag nach der richtigen Adresse." : "Für diesen Betrieb ist keine Website bekannt. Such ihn im Internet oder ruf an."}</p>
+         <div class="actions">${r.contact_form ? `<button class="btn primary" data-url="${esc(r.contact_form)}">Kontaktformular öffnen</button>` : ""}${r.website ? `<button class="btn" data-url="${esc(r.website)}">Website öffnen</button>` : ""}
+           ${r.phone ? `<button class="btn" data-copy="${esc(r.phone)}" data-what="Telefonnummer">Nummer kopieren</button>` : ""}
            <button class="btn" data-url="https://www.google.com/search?q=${encodeURIComponent(r.name + " " + town(r))}">Im Internet suchen</button>
            ${r.lat ? `<button class="btn" data-url="${map}">Auf der Karte</button>` : ""}</div>
          ${r.osm_email ? `<div class="source">In OpenStreetMap eingetragen (nicht von der Website): ${esc(r.osm_email)}</div>` : ""}`}
@@ -649,7 +671,7 @@ function renderDetail() {
     <div class="section">
       <h2>Ansprechperson</h2>
       ${r.contact ? `<div>${esc(r.contact)}</div><div class="source">Gefunden auf ${link(r.contact_source)}. Bitte vor der Anrede auf der Seite prüfen.</div>`
-                  : `<p class="empty-note">Kein Name gefunden. Anrede: „Sehr geehrte Damen und Herren“.</p>`}
+                  : `<p class="empty-note">Kein Name gefunden. Anrede: „Sehr geehrte Damen und Herren“. Tipp: Ruf kurz an und frag, an wen die Bewerbung gehen soll. Das wirkt engagiert und der Name in der Anrede macht einen großen Unterschied.</p>`}
     </div>
 
     ${r.email ? `<div class="section">
@@ -722,9 +744,11 @@ const STEPS = [
   ["map", "Karte durchsuchen", ["OpenStreetMap abfragen"]],
   ["ads", "Stellenanzeigen", ["Stellenanzeigen laden", "Stellenanzeigen lesen"]],
   ["find", "Websites suchen", ["Websites suchen"]],
+  ["google", "Google Places", ["Google Places"]],
   ["read", "Websites lesen", ["Websites lesen"]],
+  ["check", "E-Mails prüfen", ["E-Mail-Adressen prüfen"]],
 ];
-const SERVICES = [["net", "Internet"], ["place", "Ortssuche"], ["map", "Kartenserver"], ["ads", "Arbeitsagentur"], ["web", "Websites"]];
+const SERVICES = [["net", "Internet"], ["place", "Ortssuche"], ["map", "Kartenserver"], ["ads", "Arbeitsagentur"], ["google", "Google"], ["web", "Websites"]];
 const STALL_S = 90;
 let phaseSeen = "", phaseStart = 0, failCount = 0, lastErrorShown = "", installShown = false;
 function fmtDur(sec) {
@@ -737,7 +761,7 @@ function setHealth(level, text) {
   const h = $("#health"); h.className = "health " + level; $("#healthText").textContent = text;
 }
 function renderRun(s) {
-  const steps = STEPS.filter(([k]) => k !== "place" || (settings.mode || "radius") === "radius");
+  const steps = STEPS.filter(([k]) => (k !== "place" || (settings.mode || "radius") === "radius") && (k !== "google" || settings.google_key_set));
   let cur = steps.findIndex(([, , ph]) => ph.includes(s.phase));
   if (s.phase === "Fertig") cur = steps.length;
   $("#steps").innerHTML = steps.map(([, label], i) =>
@@ -799,7 +823,7 @@ async function poll() {
       const took = s.started_at ? ` in ${fmtDur(s.now - s.started_at)}` : "";
       const n = rows.length, nm = rows.filter((r) => r.email).length;
       const few = n < 8 && (settings.mode || "radius") === "radius" ? ` Nur wenige Treffer: probier einen größeren Umkreis, z. B. ${Math.max(15, 2 * (+settings.radius || 10))} km. Websites, die schon gelesen wurden, gehen dann sofort.` : "";
-      const unreach = rows.filter((r) => /website not reachable/.test(r.notes || "")).length;
+      const unreach = rows.filter((r) => /website not reachable|website blocks automatic/.test(r.notes || "")).length;
       if (s.finished_file && !s.error) showBanner(`Fertig${took}: ${n.toLocaleString("de")} ${n === 1 ? "Betrieb" : "Betriebe"}, ${nm.toLocaleString("de")} davon mit E-Mail.${few}`, "ok");
       if (s.finished_file && unreach) addRetry(unreach);
       else if (s.finished_file) showBanner(s.error, "warn");
@@ -909,15 +933,21 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("focusout", (e) => {
   if (e.target.id === "myNotes" && rows[selected] && e.target.value !== (rows[selected].my_notes || "")) save({ my_notes: e.target.value }, "Notiz gespeichert");
 });
-$("#settingsBtn").addEventListener("click", () => {
+function fillSettings() {
   $("#optBroad").checked = !!settings.broad; $("#optFind").checked = !!settings.find_websites;
   $("#optAds").checked = !!settings.use_ads; $("#optZeit").checked = !!settings.zeitarbeit;
   $("#optName").value = settings.my_name || "";
+  $("#optGKey").value = ""; $("#optGKey").placeholder = settings.google_key_set ? `Gespeichert ${settings.google_key_hint || ""} · zum Ersetzen neuen einfügen` : "API-Schlüssel einfügen";
+  $("#optGLimit").value = settings.google_limit ?? 900;
+  $("#gUsage").textContent = settings.google_key_set ? `Diesen Monat ${settings.google_used || 0} von ${settings.google_limit ?? 900} Abfragen genutzt.` : "";
   $("#folder").textContent = settings.folder || ""; $("#folder").title = settings.folder || "";
-  $("#settings").showModal();
-});
+}
+$("#settingsBtn").addEventListener("click", () => { fillSettings(); $("#settings").showModal(); });
 for (const [id, key] of [["#optBroad", "broad"], ["#optFind", "find_websites"], ["#optAds", "use_ads"], ["#optZeit", "zeitarbeit"]])
   $(id).addEventListener("change", async (e) => { settings = (await api("/api/settings", { [key]: e.target.checked })).settings; });
+$("#optGKey").addEventListener("change", async (e) => { if (!e.target.value.trim()) return; settings = (await api("/api/settings", { google_key: e.target.value.trim() })).settings; fillSettings(); toast(settings.google_key_set ? "Google-Schlüssel gespeichert" : "Google-Schlüssel entfernt"); });
+$("#optGKey").addEventListener("keydown", async (e) => { if (e.key === "Enter" && !e.target.value.trim() && settings.google_key_set) { settings = (await api("/api/settings", { google_key: "" })).settings; fillSettings(); toast("Google-Schlüssel entfernt"); } });
+$("#optGLimit").addEventListener("change", async (e) => { settings = (await api("/api/settings", { google_limit: +e.target.value || 0 })).settings; fillSettings(); });
 $("#optName").addEventListener("change", async (e) => { settings = (await api("/api/settings", { my_name: e.target.value.trim() })).settings; renderDetail(); });
 $("#pickFolder").addEventListener("click", async () => {
   const j = await api("/api/pickfolder", {});

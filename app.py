@@ -14,6 +14,7 @@ import csv
 import json
 import os
 import queue
+import re
 import secrets
 import shutil
 import subprocess
@@ -123,6 +124,8 @@ class State:
         self.settings.setdefault("use_ads", True)
         self.settings.setdefault("zeitarbeit", False)
         self.settings.setdefault("my_name", "")
+        self.settings.setdefault("google_key", "")
+        self.settings.setdefault("google_limit", 900)
         self.current_file = ""
         self._contacted_cache: dict = {}
         self.services: dict = {}          # place / map / ads / web -> {level, text, t}
@@ -236,6 +239,7 @@ class State:
         try:
             pf.run_search(profile, place, out, broad=st.get("broad", True), find_websites=st.get("find_websites", True),
                           use_ads=st.get("use_ads", True), zeitarbeit=st.get("zeitarbeit", False),
+                          places_key=st.get("google_key", ""), places_limit=int(st.get("google_limit", 900) or 0),
                           delimiter=";", stop=self.stop)
             done_file = str(out)
             if any("map queries failed" in line for line in self.logs):
@@ -268,9 +272,23 @@ class State:
             cur = self.current_file if self.current_file and Path(self.current_file).exists() else ""
             return {"running": self.running, "phase": self.phase, "done": self.done, "total": self.total,
                     "logs": self.logs[-200:], "error": self.error, "finished_file": self.finished_file,
-                    "current_file": cur, "settings": self.settings, "files": self.files(),
+                    "current_file": cur, "settings": public_settings(self.settings), "files": self.files(),
                     "services": self.services, "now": time.time(), "started_at": self.started_at,
                     "last_activity": self.last_activity, "install_note": self.install_note}
+
+
+def public_settings(st: dict) -> dict:
+    """The settings for the window: the Google key itself never leaves this program."""
+    out = {k: v for k, v in st.items() if k != "google_key"}
+    key = st.get("google_key", "")
+    out["google_key_set"] = bool(key)
+    out["google_key_hint"] = f"…{key[-4:]}" if len(key) > 8 else ""
+    try:
+        u = json.loads((pf.CACHE_DIR / "places_usage.json").read_text(encoding="utf-8"))
+        out["google_used"] = int(u.get(time.strftime("%Y-%m"), 0))
+    except (OSError, ValueError):
+        out["google_used"] = 0
+    return out
 
 
 def static_info() -> dict:
@@ -422,8 +440,15 @@ class Handler(BaseHTTPRequestHandler):
                     STATE.settings[k] = str(b[k])[:200]
             if b.get("folder"):
                 STATE.settings["folder"] = str(b["folder"])
+            if "google_key" in b:
+                STATE.settings["google_key"] = re.sub(r"\s+", "", str(b["google_key"]))[:100]
+            if "google_limit" in b:
+                try:
+                    STATE.settings["google_limit"] = max(0, min(100000, int(b["google_limit"])))
+                except (TypeError, ValueError):
+                    pass
             STATE.save_settings()
-            return self._json({"ok": True, "settings": STATE.settings})
+            return self._json({"ok": True, "settings": public_settings(STATE.settings)})
         if path == "/api/pickfolder":
             folder = call_on_main(pick_folder_dialog, STATE.settings.get("folder", ""))
             if folder:
