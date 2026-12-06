@@ -1338,7 +1338,7 @@ class WebsiteFinder:
             return
         for dom in domain_candidates(emp.name, t.get("addr:city", "")):
             key = f"{dom}|{emp.osm_ids[0]}"
-            hit = None if self.refresh else self.cache.get("sitecheck2", key, HTTP_CACHE_TTL * 2)
+            hit = None if self.refresh else self.cache.get("sitecheck3", key, HTTP_CACHE_TTL * 2)
             if hit is None:
                 gen = NET.outages
                 why = ""
@@ -1348,7 +1348,7 @@ class WebsiteFinder:
                         break
                 hit = {"url": url if why else "", "why": why}
                 if why or NET.outages == gen:      # a "no" from an outage is not remembered
-                    self.cache.put("sitecheck2", key, hit)
+                    self.cache.put("sitecheck3", key, hit)
             if hit["why"]:
                 emp.website, emp.website_source = hit["url"], f"domain check: {hit['why']}"
                 return
