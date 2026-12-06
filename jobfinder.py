@@ -98,7 +98,7 @@ MAX_PAGES_PER_SITE = 10
 MAX_BYTES = 3_000_000
 
 CSV_FIELDS = [
-    "name", "type", "address", "website", "email", "contact", "evidence", "status",
+    "name", "type", "address", "website", "email", "ad_email", "contact", "evidence", "status",
     "status_date", "my_notes", "score",
     "ad_title", "ad_url", "ad_start", "ad_count",
     "international", "housing",
@@ -426,6 +426,7 @@ class Employer:
     phone: str = ""
     osm_email: str = ""
     contact_form: str = ""
+    ad_email: str = ""          # what the Arbeitsagentur ad names, even if the website names another
     email_dead: bool = False
     email: str = ""
     email_source: str = ""
@@ -1707,7 +1708,7 @@ def employer_to_row(e: Employer) -> dict:
         "ad_title": ad.get("title", ""), "ad_url": ad.get("url", ""), "ad_start": ad.get("start", ""),
         "ad_count": str(len(e.ads)) if e.ads else "",
         "international": e.international, "housing": e.housing,
-        "match": " | ".join(e.match), "website_source": e.website_source, "osm_email": e.osm_email, "contact_form": e.contact_form,
+        "match": " | ".join(e.match), "website_source": e.website_source, "osm_email": e.osm_email, "contact_form": e.contact_form, "ad_email": e.ad_email,
         "email_source": e.email_source, "contact_source": e.contact_source,
         "evidence_source": e.evidence_source, "evidence_text": e.evidence_text,
         "international_source": e.international_source, "housing_source": e.housing_source,
@@ -1928,6 +1929,10 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
             continue
         mails = [m.lower().strip(".") for m in EMAIL_RE.findall(deobfuscate(text))]
         mails = [m for m in mails if not m.endswith(BAD_EMAIL_END)]
+        if mails and not emp.ad_email:
+            sur = surname_of(emp.contact)
+            emp.ad_email = max(mails, key=lambda m: score_email(m, registered_domain(m.split("@")[1]), "karriere",
+                                                                email_near_apply(m, text), town_slug(emp), sur))
         if mails and not emp.email:
             sur = surname_of(emp.contact)
             mails.sort(key=lambda m: -score_email(m, registered_domain(m.split("@")[1]), "karriere",

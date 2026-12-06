@@ -645,7 +645,8 @@ function renderDetail() {
           ${r.lat ? `<button class="btn" data-url="${map}">Auf der Karte</button>` : ""}
         </div>
         <div class="source">Gefunden auf ${link(r.email_source)}</div>
-        ${other.length ? `<div class="source">Weitere Adressen: ${other.map(esc).join(", ")}</div>` : ""}`
+        ${r.ad_email && r.ad_email !== r.email ? `<div class="source">Die Stellenanzeige nennt: <b>${esc(r.ad_email)}</b> <button class="btn" data-copy="${esc(r.ad_email)}" style="padding:2px 8px;margin-left:4px">kopieren</button></div>` : ""}
+        ${other.filter((o) => o !== r.ad_email).length ? `<div class="source">Weitere Adressen: ${other.filter((o) => o !== r.ad_email).map(esc).join(", ")}</div>` : ""}`
       : `<p class="empty-note">${/blocks automatic reading/.test(r.notes || "") ? "Die Website lässt sich nicht automatisch lesen. Öffne sie und schau ins Impressum: dort muss laut Gesetz eine E-Mail-Adresse stehen." : r.contact_form ? "Auf der Website steht keine E-Mail-Adresse, aber es gibt ein Kontaktformular. Bewirb dich darüber kurz und frag nach der richtigen Adresse für deine Unterlagen, oder ruf an." : r.website ? "Auf der Website steht keine E-Mail-Adresse, die gelesen werden konnte. Schau ins Impressum oder ruf an und frag nach der richtigen Adresse." : "Für diesen Betrieb ist keine Website bekannt. Such ihn im Internet oder ruf an."}</p>
          <div class="actions">${r.contact_form ? `<button class="btn primary" data-url="${esc(r.contact_form)}">Kontaktformular öffnen</button>` : ""}${r.website ? `<button class="btn" data-url="${esc(r.website)}">Website öffnen</button>` : ""}
            ${r.phone ? `<button class="btn" data-copy="${esc(r.phone)}" data-what="Telefonnummer">Nummer kopieren</button>` : ""}

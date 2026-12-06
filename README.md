@@ -132,7 +132,7 @@ Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
 
 ## CSV
 
-`name, type, address, website, email, contact, evidence, status, status_date,
+`name, type, address, website, email, ad_email, contact, evidence, status, status_date,
 my_notes, score, ad_title, ad_url, ad_start, ad_count, international, housing,
 match, …sources…, other_emails, osm_email, contact_form, phone, notes, osm_ids, lat, lon`.
 
