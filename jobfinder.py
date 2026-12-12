@@ -53,6 +53,7 @@ import requests
 from bs4 import BeautifulSoup
 
 import arbeitsagentur as ba
+import firmensatz
 import places
 from profiles import (HOUSING_RE, PROFILES, international_flag, STATES, Profile, find_evidence,
                       find_flag)
@@ -102,6 +103,8 @@ CSV_FIELDS = [
     "status_date", "my_notes", "score",
     "ad_title", "ad_url", "ad_start", "ad_count",
     "international", "housing",
+    "firma_offiziell", "firma_im_satz", "ansprechpartner", "email_bewerbung", "bildet_aus", "berufe_ausbildung",
+    "firmensatz", "firmensatz_kurz", "fakt_original", "quelle_url", "sicherheit", "satz_status",
     "match", "email_source", "contact_source", "evidence_source", "evidence_text",
     "international_source", "housing_source",
     "website_source", "other_emails", "osm_email", "contact_form", "phone", "notes", "osm_ids", "lat", "lon",
@@ -426,6 +429,8 @@ class Employer:
     phone: str = ""
     osm_email: str = ""
     contact_form: str = ""
+    fact_pages: list = field(default_factory=list)   # page texts for "why this company"
+    satz: dict = field(default_factory=dict)         # firmensatz columns
     ad_email: str = ""          # what the Arbeitsagentur ad names, even if the website names another
     email_dead: bool = False
     email: str = ""
@@ -709,6 +714,16 @@ LINK_KEYWORDS = [
     (r"impressum|imprint", 7),
     (r"kontakt|contact|ansprechpartner|team|ueber-uns|über uns|wir-ueber-uns", 5),
 ]
+# pages that say what the company does (only read when sentences are written)
+FACT_LINKS = (r"ueber-uns|uber-uns|über uns|wir-ueber|wir über|unternehmen|firma|geschichte|historie|tradition|"
+              r"philosophie|leitbild|leistung|produkt|branche|referenz|projekt|unser-haus|pflegekonzept|"
+              r"wohnbereich|wohngruppe|konzept|azubi|portrait|profil", 6)
+FACT_KINDS = [("über uns", r"ueber-uns|uber-uns|über uns|wir-ueber|unternehmen|firma|geschichte|historie|tradition|"
+                           r"philosophie|leitbild|portrait|profil"),
+              ("leistungen", r"leistung|produkt|branche|service|angebot|portfolio|loesung|lösung"),
+              ("referenzen", r"referenz|projekt|aktuell|news|neuigkeit|blog"),
+              ("einrichtung", r"unser-haus|pflegekonzept|wohnbereich|wohngruppe|konzept|einrichtung")]
+COLLECT_FACTS = False      # set by run_search when sentences are written
 FALLBACK_PATHS = ["/impressum", "/kontakt", "/karriere", "/ausbildung", "/jobs", "/team", "/ueber-uns"]
 # second round, only when no good e-mail was found yet: the Impressum must name one by law (§ 5 DDG)
 HUNT_PATHS = ["/impressum/", "/impressum.html", "/impressum.php", "/de/impressum", "/imprint", "/kontakt/",
@@ -1082,7 +1097,7 @@ def collect_links(soup: BeautifulSoup, base_url: str, site_dom: str) -> list[tup
         txt = a.get_text(" ", strip=True)[:80]
         hay = (p.path + " " + txt).lower()
         score = 0
-        for pat, w in LINK_KEYWORDS:
+        for pat, w in LINK_KEYWORDS + ([FACT_LINKS] if COLLECT_FACTS else []):
             if re.search(pat, hay):
                 score = max(score, w)
         if LINK_BOOST and re.search(LINK_BOOST, hay) and score:
@@ -1455,6 +1470,28 @@ def set_contact(emp: Employer, contact: str, source: str) -> None:
     emp.contact, emp.contact_source = contact, source
 
 
+def keep_fact_page(emp: Employer, soup: BeautifulSoup, url: str, ltxt: str, kind: str) -> None:
+    """Keep the readable text of a page that may say what the company does."""
+    path = urllib.parse.urlparse(url).path.lower()
+    if re.search(r"datenschutz|privacy|agb|cookie|login|warenkorb|cart|kontakt|contact|anfahrt", path):
+        return
+    hay = path + " " + ltxt.lower()
+    fk = next((k for k, pat in FACT_KINDS if re.search(pat, hay)), None) or {
+        "start": "Startseite", "karriere": "Karriere", "ausbildung": "Ausbildung", "impressum": "Impressum"}.get(kind)
+    if not fk or len(emp.fact_pages) >= 10 or any(p["url"] == url for p in emp.fact_pages):
+        return
+    for t in soup(["nav", "header", "footer", "form", "aside"]):
+        t.decompose()
+    for t in soup.select("[class*=cookie], [id*=cookie], [class*=consent], [id*=consent], [class*=menu]"):
+        t.decompose()
+    text = page_text(soup)
+    lines = [ln for ln in text.splitlines() if len(ln) > 2]
+    text = "\n".join(dict.fromkeys(lines))      # repeated menu lines once
+    limit = 1500 if fk == "Impressum" else 3500
+    if len(text) >= 80:
+        emp.fact_pages.append({"kind": fk, "url": url, "text": text[:limit]})
+
+
 def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
     if not emp.website:
         emp.notes.append("no website in OSM")
@@ -1568,11 +1605,13 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
             fl = find_flag(text, HOUSING_RE)
             if fl:
                 emp.housing, emp.housing_source = fl[:200], src
+        if COLLECT_FACTS:
+            keep_fact_page(emp, soup, src, ltxt, kind)
         return links
 
     root = f"{urllib.parse.urlparse(first['final_url']).scheme}://{urllib.parse.urlparse(first['final_url']).netloc}"
     fallback_added = False
-    while queue and pages < MAX_PAGES_PER_SITE:
+    while queue and pages < MAX_PAGES_PER_SITE + (4 if COLLECT_FACTS else 0):
         queue.sort(key=lambda x: -x[0])
         _, url, ltxt = queue.pop(0)
         links = read(url, ltxt)
@@ -1709,6 +1748,7 @@ def employer_to_row(e: Employer) -> dict:
         "ad_count": str(len(e.ads)) if e.ads else "",
         "international": e.international, "housing": e.housing,
         "match": " | ".join(e.match), "website_source": e.website_source, "osm_email": e.osm_email, "contact_form": e.contact_form, "ad_email": e.ad_email,
+        **{k: e.satz.get(k, "") for k in firmensatz.FIELDS},
         "email_source": e.email_source, "contact_source": e.contact_source,
         "evidence_source": e.evidence_source, "evidence_text": e.evidence_text,
         "international_source": e.international_source, "housing_source": e.housing_source,
@@ -1729,6 +1769,11 @@ def write_csv(path: Path, emps: list[Employer], delimiter: str) -> list[dict]:
         if prev is not None:
             for k in USER_FIELDS:
                 row[k] = prev.get(k, "")
+            old_ok = (prev.get("satz_status") or "") == "ok"
+            if (not e.satz and (prev.get("satz_status") or "").strip()) or (
+                    old_ok and e.satz.get("satz_status") != "ok"):
+                for k in firmensatz.FIELDS:      # sentences from an earlier run stay
+                    row[k] = prev.get(k, "")
             used_old.add(id(prev))
         rows.append(row)
     # keep rows from earlier runs that this run did not return, if you gave
@@ -1970,7 +2015,7 @@ CRAWL_FIELDS = ("email", "email_source", "other_emails", "contact", "contact_sou
 
 def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskCache, refresh: bool) -> bool:
     """Crawl unless this website was already read for this profile. True if read from cache."""
-    key = f"v{RESULT_VERSION}|{profile.key}|{emp.website}"
+    key = f"v{RESULT_VERSION}|{profile.key}|{emp.website}" + ("|facts" if COLLECT_FACTS else "")
     hit = None if refresh else cache.get("result", key, 30 * 24 * 3600)
     if hit is None:
         before = {k: getattr(emp, k) for k in CRAWL_FIELDS}
@@ -1985,6 +2030,7 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
             for k, v in before.items():
                 setattr(emp, k, v)
             del emp.notes[n0:]
+            emp.fact_pages = []
         found = {k: getattr(emp, k) for k in CRAWL_FIELDS
                  if getattr(emp, k) != before[k] and not k.startswith(("email", "contact", "other_emails"))}
         # remember what the website itself says (not what came from the ad)
@@ -1992,6 +2038,8 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
             found.update(email=emp.email, email_source=emp.email_source)
         if emp.contact and not from_ad(emp.contact_source):
             found.update(contact=emp.contact, contact_source=emp.contact_source)
+        if emp.fact_pages:
+            found["fact_pages"] = emp.fact_pages
         site_others = [e for e in emp.other_emails.split() if e not in before["other_emails"].split()]
         if site_others:
             found["other_emails"] = " ".join(site_others)
@@ -2008,8 +2056,10 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
                                                   if e != emp.email))
     if found.get("contact") and (not emp.contact or from_ad(emp.contact_source)):
         set_contact(emp, found["contact"], found.get("contact_source", emp.website))
+    if found.get("fact_pages"):
+        emp.fact_pages = found["fact_pages"]
     for k, v in found.items():
-        if k.startswith(("email", "other_emails", "contact")):
+        if k.startswith(("email", "other_emails", "contact")) or k == "fact_pages":
             continue
         if k == "evidence" or k.startswith("evidence_"):
             if emp.evidence != "yes":
@@ -2023,6 +2073,104 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
 # --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
+
+def _dom(s: str) -> str:
+    s = s.strip().lower()
+    host = s.split("@", 1)[1] if "@" in s else urllib.parse.urlparse(s if "//" in s else "//" + s).netloc
+    return registered_domain(host) if host else ""
+
+
+SATZ_COLUMNS = ["firma_offiziell", "firma_im_satz", "ansprechpartner", "email_bewerbung", "bildet_aus",
+                "berufe_ausbildung", "firmensatz", "firmensatz_kurz", "fakt_original", "quelle_url",
+                "sicherheit", "status"]
+
+
+def write_sentences(emps, profile, out: Path, cache, run_pool, key, model, about, max_n, applied: set) -> None:
+    """Write {firmensatz} and {firmensatz_kurz} for the companies you can apply to."""
+    # already applied: a status in this list or (from the app) in your other lists, by domain or name
+    done = set(applied)
+    have_ok = set()          # written in an earlier run: kept as they are, not paid for again
+    for row in load_existing(out).values():
+        if row.get("satz_status") == "ok" and row.get("website"):
+            have_ok.add(row["website"])
+        if (row.get("status") or "").strip():
+            for v in (row.get("email", ""), row.get("website", "")):
+                if _dom(v) and _dom(v) not in FREEMAIL:
+                    done.add("dom:" + _dom(v))
+            if row.get("email"):
+                done.add("mail:" + row["email"].lower())
+            done.add("name:" + norm_name(row.get("name", "")))
+
+    def already(e) -> bool:
+        doms = {_dom(e.email), _dom(e.website)} - {""} - FREEMAIL
+        return (any("dom:" + d in done for d in doms) or f"mail:{e.email.lower()}" in done
+                or "name:" + norm_name(e.name) in done)
+
+    targets = []
+    for e in emps:
+        if not e.email or e.email_dead:
+            e.satz = {"satz_status": "überspringen: keine E-Mail-Adresse"}
+        elif not e.website:
+            e.satz = {"satz_status": "überspringen: keine Website"}
+        elif already(e):
+            e.satz = {"satz_status": "überspringen: schon beworben (gleiche Firma oder Domain)"}
+        elif e.website in have_ok:
+            e.satz = {}
+        elif not e.fact_pages:
+            e.satz = {"satz_status": "überspringen: kein lesbarer Text auf der Website (nur Bilder/JavaScript oder nicht erreichbar)"}
+        else:
+            targets.append(e)
+    targets.sort(key=lambda e: -score_employer(e))
+    if len(targets) > max_n:
+        log(f"  {len(targets) - max_n} more companies get their sentences in the next run "
+            f"(at most {max_n} per search, see settings)")
+    targets = targets[:max_n]
+    if not targets:
+        return
+    writer = firmensatz.Writer(key, model, about, profile.key, cache, log)
+    log(f"writing 'why this company' sentences for {len(targets)} companies ({writer.model}) ...")
+    status("claude", "busy", f"schreibt Firmensätze für {len(targets)} Betriebe")
+    starters = {id(e): firmensatz.STARTERS[i % len(firmensatz.STARTERS)] for i, e in enumerate(targets)}
+
+    def one(e, starter=None):
+        st = starter or starters[id(e)]
+        starters[id(e)] = st
+        e.satz = firmensatz.to_row(writer.write(e, e.fact_pages, st), e)
+    for _ in run_pool(one, targets, "Firmensätze schreiben"):
+        pass
+    # before saving: no company opens like one of the three before it
+    last: list[str] = []
+    for e in targets:
+        if e.satz.get("satz_status") != "ok":
+            continue
+        st = firmensatz.starter_of(e.satz["firmensatz"])
+        if st in last[-3:]:
+            free = [x for x in firmensatz.STARTERS if x not in last[-3:]]
+            one(e, free[0])
+            if e.satz.get("satz_status") != "ok":
+                continue
+            st = firmensatz.starter_of(e.satz["firmensatz"])
+        last.append(st)
+    ok = sum(1 for e in targets if e.satz.get("satz_status") == "ok")
+    if writer.disabled:
+        status("claude", "error", writer.disabled)
+    else:
+        status("claude", "ok", f"{ok} Firmensätze geschrieben, {len(targets) - ok} übersprungen")
+    log(f"  {ok} sentences written, {len(targets) - ok} skipped ({writer.calls} requests, "
+        f"{writer.tokens_in} input / {writer.tokens_out} output tokens)")
+    # the same columns as their own file, in the order you asked for
+    side = out.with_name(out.stem + "_firmensaetze.csv")
+    try:
+        with open(side, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.DictWriter(f, fieldnames=["name", "website"] + SATZ_COLUMNS, delimiter=";")
+            w.writeheader()
+            for e in emps:
+                if e.satz and (e.satz.get("satz_status") or "").startswith(("ok", "überspringen")):
+                    row = {k: e.satz.get(k, "") for k in SATZ_COLUMNS[:-1]}
+                    w.writerow({"name": e.name, "website": e.website, **row, "status": e.satz["satz_status"]})
+    except PermissionError:
+        log(f"WARNING: could not write {side.name} (open in Excel?)")
+
 
 def ask(prompt: str, default: str | None = None) -> str:
     suffix = f" [{default}]" if default else ""
@@ -2061,6 +2209,10 @@ def main(argv=None) -> int:
     ap.add_argument("--google-key", default=os.environ.get("JOBFINDER_GOOGLE_KEY", ""),
                     help="optional Google Places API key: finds websites OSM does not know")
     ap.add_argument("--google-limit", type=int, default=900, help="max Google requests per month (default 900)")
+    ap.add_argument("--claude-key", default=os.environ.get("ANTHROPIC_API_KEY", ""),
+                    help="optional Anthropic API key: write 'why this company' sentences")
+    ap.add_argument("--claude-model", default=firmensatz.DEFAULT_MODEL, help="model for the sentences")
+    ap.add_argument("--satz-max", type=int, default=50, help="at most N companies get sentences per run")
     args = ap.parse_args(argv)
 
     if args.germany:
@@ -2076,7 +2228,8 @@ def main(argv=None) -> int:
         run_search(args.profile, place, out, broad=not args.narrow, find_websites=not args.no_find_websites,
                    crawl=not args.no_crawl, workers=args.workers, delimiter=args.delimiter,
                    refresh=args.refresh, max_sites=args.max_sites, use_ads=not args.no_ads,
-                   zeitarbeit=args.zeitarbeit, places_key=args.google_key, places_limit=args.google_limit)
+                   zeitarbeit=args.zeitarbeit, places_key=args.google_key, places_limit=args.google_limit,
+                   satz_key=args.claude_key, satz_model=args.claude_model, satz_max=args.satz_max)
     except LookupError as ex:
         log(str(ex))
         return 1
@@ -2087,10 +2240,13 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
                crawl: bool = True, workers: int = 0, delimiter: str = ";", refresh: bool = False,
                max_sites: int = 0, use_ads: bool = True, zeitarbeit: bool = False,
                places_key: str = "", places_limit: int = 900,
+               satz_key: str = "", satz_model: str = "", satz_about: str = "", satz_max: int = 50,
+               applied: set | None = None,
                stop: threading.Event | None = None) -> list[dict]:
     """The whole pipeline. Saves `out` while it runs; returns the final rows."""
-    global TYPE_RANK, DOMAIN_GENERIC_EXTRA, DOMAIN_PREFIXES, LINK_BOOST, EMAIL_DEPT_RE, EMAIL_SCHOOL_RE
+    global TYPE_RANK, DOMAIN_GENERIC_EXTRA, DOMAIN_PREFIXES, LINK_BOOST, EMAIL_DEPT_RE, EMAIL_SCHOOL_RE, COLLECT_FACTS
     stop = stop or threading.Event()
+    COLLECT_FACTS = bool(satz_key) and crawl
     profile = PROFILES[profile_key]
     TYPE_RANK = profile.type_rank
     DOMAIN_GENERIC_EXTRA = set(profile.domain_generic)
@@ -2335,6 +2491,11 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
             dead = sum(1 for e in with_mail if e.email_dead)
             if dead:
                 log(f"  {dead} addresses cannot receive mail (see notes)")
+
+        # "why this company": facts from the website as sentences for Anschreiben and e-mail
+        if COLLECT_FACTS:
+            write_sentences(emps, profile, out, cache, run_pool, satz_key, satz_model, satz_about, satz_max,
+                            applied or set())
     finally:
         # employers sharing one application address are one Betrieb for HR
         by_mail: dict[str, list[Employer]] = {}

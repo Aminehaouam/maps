@@ -28,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import firmensatz
 import jobfinder as pf
 from profiles import PROFILES, STATES
 
@@ -126,6 +127,10 @@ class State:
         self.settings.setdefault("my_name", "")
         self.settings.setdefault("google_key", "")
         self.settings.setdefault("google_limit", 900)
+        self.settings.setdefault("claude_key", "")
+        self.settings.setdefault("claude_model", "claude-opus-5-5")
+        self.settings.setdefault("satz_max", 50)
+        self.settings.setdefault("about_me", firmensatz.ABOUT_ME_DEFAULT)
         self.current_file = ""
         self._contacted_cache: dict = {}
         self.services: dict = {}          # place / map / ads / web -> {level, text, t}
@@ -195,6 +200,17 @@ class State:
                     out["name:" + nname] = info
         return out
 
+    def applied_keys(self, out: Path) -> set:
+        """Companies you already gave a status in your other lists (by e-mail, domain, name)."""
+        keys = set()
+        for k in self.contacted(out):
+            keys.add(k)
+            if k.startswith("mail:") and "@" in k:
+                dom = pf.registered_domain(k.split("@", 1)[1])
+                if dom not in pf.FREEMAIL:
+                    keys.add("dom:" + dom)
+        return keys
+
     def on_log(self, msg: str):
         with self.lock:
             self.logs.append(msg)
@@ -240,6 +256,9 @@ class State:
             pf.run_search(profile, place, out, broad=st.get("broad", True), find_websites=st.get("find_websites", True),
                           use_ads=st.get("use_ads", True), zeitarbeit=st.get("zeitarbeit", False),
                           places_key=st.get("google_key", ""), places_limit=int(st.get("google_limit", 900) or 0),
+                          satz_key=st.get("claude_key", ""), satz_model=st.get("claude_model", ""),
+                          satz_about=st.get("about_me", ""), satz_max=int(st.get("satz_max", 50) or 0),
+                          applied=self.applied_keys(out),
                           delimiter=";", stop=self.stop)
             done_file = str(out)
             if any("map queries failed" in line for line in self.logs):
@@ -279,7 +298,10 @@ class State:
 
 def public_settings(st: dict) -> dict:
     """The settings for the window: the Google key itself never leaves this program."""
-    out = {k: v for k, v in st.items() if k != "google_key"}
+    out = {k: v for k, v in st.items() if k not in ("google_key", "claude_key")}
+    ck = st.get("claude_key", "")
+    out["claude_key_set"] = bool(ck)
+    out["claude_key_hint"] = f"…{ck[-4:]}" if len(ck) > 8 else ""
     key = st.get("google_key", "")
     out["google_key_set"] = bool(key)
     out["google_key_hint"] = f"…{key[-4:]}" if len(key) > 8 else ""
@@ -442,6 +464,17 @@ class Handler(BaseHTTPRequestHandler):
                 STATE.settings["folder"] = str(b["folder"])
             if "google_key" in b:
                 STATE.settings["google_key"] = re.sub(r"\s+", "", str(b["google_key"]))[:100]
+            if "claude_key" in b:
+                STATE.settings["claude_key"] = re.sub(r"\s+", "", str(b["claude_key"]))[:300]
+            if b.get("claude_model") in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"):
+                STATE.settings["claude_model"] = b["claude_model"]
+            if "about_me" in b:
+                STATE.settings["about_me"] = str(b["about_me"])[:3000].strip() or firmensatz.ABOUT_ME_DEFAULT
+            if "satz_max" in b:
+                try:
+                    STATE.settings["satz_max"] = max(0, min(5000, int(b["satz_max"])))
+                except (TypeError, ValueError):
+                    pass
             if "google_limit" in b:
                 try:
                     STATE.settings["google_limit"] = max(0, min(100000, int(b["google_limit"])))
@@ -647,6 +680,19 @@ def selftest(report: str) -> int:
                          params={"was": "Elektroniker", "angebotsart": 4, "size": 1},
                          headers={"X-API-Key": "jobboerse-jobsuche", "User-Agent": pf.USER_AGENT}, timeout=30)
         lines.append(f"Arbeitsagentur: {r.status_code}")
+        # Claude SDK packaged and able to reach the API (a made-up key must be refused, not crash)
+        try:
+            firmensatz.anthropic.Anthropic(api_key="sk-ant-selftest", max_retries=0, timeout=30).models.list()
+            claude = "unexpected"
+        except firmensatz.anthropic.AuthenticationError:
+            claude = "ok"
+        except Exception as ex:  # noqa: BLE001 - reported in the build log
+            claude = f"{type(ex).__name__}: {ex}"
+        lines.append(f"claude sdk: {claude}")
+        ok &= claude == "ok"
+        rule = {"ueberspringen": False, "firmensatz": "Mir gefällt, dass Sie Aufzüge warten. Ich möchte lernen, wie man Fehler findet.",
+                "firmensatz_kurz": "Ihre Arbeit mit Aufzügen interessiert mich sehr.", "firma_im_satz": "bei der Test GmbH"}
+        ok &= firmensatz.check(rule, "Mir gefällt, dass Sie", "") == []
         httpd, url = serve()
         html = urllib.request.urlopen(url, timeout=10).read().decode("utf-8")
         ok &= "JobFinder" in html and TOKEN in html

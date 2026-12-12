@@ -407,6 +407,16 @@ body.empty .bar { display: none; }
       <p class="since" id="gUsage" style="margin:6px 0 0"></p>
       <p class="since" style="margin:2px 0 0">Schlüssel löschen: Feld leer lassen und Enter drücken.</p>
     </div>
+    <div class="opt" style="display:block">
+      <span>Firmensätze mit Claude (freiwillig)<small>Für jede Firma mit E-Mail liest JobFinder „Über uns“, „Leistungen“, „Referenzen“ usw. und Claude schreibt daraus einen ehrlichen Satz „warum diese Firma“ für dein Anschreiben ({firmensatz}) und deine Mail ({firmensatz_kurz}). Nur Fakten von der Website, feste Regeln werden geprüft. Braucht einen eigenen Anthropic-API-Schlüssel (console.anthropic.com); jede Firma kostet ein paar Cent.</small></span>
+      <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
+        <input type="password" id="optCKey" placeholder="Anthropic-API-Schlüssel einfügen" autocomplete="off" style="flex:1;min-width:200px">
+        <select id="optCModel" title="Modell"><option value="claude-opus-5-5">Opus 5.5 (beste Sätze)</option><option value="claude-sonnet-5-5">Sonnet 5.5 (günstiger)</option><option value="claude-haiku-5-5">Haiku 5.5 (am günstigsten)</option></select>
+        <label style="display:flex;gap:6px;align-items:center;font-size:13.5px">Max. pro Suche <input type="number" id="optCMax" min="0" max="5000" step="10" style="width:80px"></label>
+      </div>
+      <label style="display:block;margin-top:8px;font-size:13.5px">Über mich (damit die Sätze zu dir passen)
+        <textarea id="optAbout" rows="5" style="width:100%;margin-top:4px;font:inherit;border:1px solid var(--line);border-radius:var(--r-s);padding:6px 10px"></textarea></label>
+    </div>
     <div class="folder"><code id="folder"></code><button class="btn" id="pickFolder">Ordner wählen</button><button class="btn" id="openFolder">Öffnen</button></div>
     <div class="actions" style="margin-top:18px">
       <button class="btn" id="openExcel">Aktuelle Liste in Excel öffnen</button>
@@ -587,7 +597,9 @@ function anrede(contact) {
   return "Sehr geehrte Damen und Herren,";
 }
 function mailText(r) {
-  return P().mail_body.replace("{anrede}", anrede(r.contact)).replace("{firma}", r.name)
+  const bei = r.firma_im_satz && /^bei/.test(r.firma_im_satz) ? r.firma_im_satz : `bei ${r.name}`;
+  return P().mail_body.replace("{anrede}", anrede(r.contact)).replace("{bei_firma}", bei).replace("{firma}", r.name)
+    .replace(" {firmensatz_kurz}", r.firmensatz_kurz ? " " + r.firmensatz_kurz : "")
     .replace("{name}", settings.my_name || "[Dein Name]");
 }
 
@@ -675,6 +687,23 @@ function renderDetail() {
                   : `<p class="empty-note">Kein Name gefunden. Anrede: „Sehr geehrte Damen und Herren“. Tipp: Ruf kurz an und frag, an wen die Bewerbung gehen soll. Das wirkt engagiert und der Name in der Anrede macht einen großen Unterschied.</p>`}
     </div>
 
+    ${r.satz_status ? `<div class="section">
+      <h2>Warum diese Firma</h2>
+      ${r.satz_status === "ok" ? `
+        <div><b>Anschreiben</b> <span class="since">{firmensatz}</span></div>
+        <blockquote style="margin-top:4px">${esc(r.firmensatz)}</blockquote>
+        <div style="margin-top:8px"><b>E-Mail</b> <span class="since">{firmensatz_kurz}</span></div>
+        <blockquote style="margin-top:4px">${esc(r.firmensatz_kurz)}</blockquote>
+        <div class="actions"><button class="btn" data-copy="${esc(r.firmensatz)}" data-what="Satz">Anschreiben-Satz kopieren</button>
+          <button class="btn" data-copy="${esc(r.firmensatz_kurz)}" data-what="Satz">E-Mail-Satz kopieren</button></div>
+        <div class="source" style="margin-top:8px"><b>Fakt zum Prüfen:</b> ${esc(r.fakt_original)}</div>
+        <div class="source">Quelle: ${(r.quelle_url || "").split(/\s+/).filter(Boolean).map((u) => link(u)).join(", ")} · Sicherheit: ${esc(r.sicherheit)}</div>
+        ${r.firma_im_satz ? `<div class="source">Im Satz: „…${esc(r.firma_im_satz)}…“${r.firma_offiziell ? ` · Offiziell: ${esc(r.firma_offiziell)}` : ""}</div>` : ""}
+        ${r.bildet_aus ? `<div class="source">Bildet aus: ${esc(r.bildet_aus)}${r.berufe_ausbildung ? ` (${esc(r.berufe_ausbildung)})` : ""}</div>` : ""}
+        <div class="source">Bitte vor dem Senden kurz auf der Quelle prüfen.</div>`
+      : `<p class="empty-note">${esc(r.satz_status.replace(/^überspringen:\s*/, "Übersprungen: "))}</p>`}
+    </div>` : ""}
+
     ${r.email ? `<div class="section">
       <h2>Mail-Text</h2>
       <div><b>Betreff:</b> ${esc(p.mail_subject)}</div>
@@ -748,8 +777,9 @@ const STEPS = [
   ["google", "Google Places", ["Google Places"]],
   ["read", "Websites lesen", ["Websites lesen"]],
   ["check", "E-Mails prüfen", ["E-Mail-Adressen prüfen"]],
+  ["satz", "Firmensätze", ["Firmensätze schreiben"]],
 ];
-const SERVICES = [["net", "Internet"], ["place", "Ortssuche"], ["map", "Kartenserver"], ["ads", "Arbeitsagentur"], ["google", "Google"], ["web", "Websites"]];
+const SERVICES = [["net", "Internet"], ["place", "Ortssuche"], ["map", "Kartenserver"], ["ads", "Arbeitsagentur"], ["google", "Google"], ["web", "Websites"], ["claude", "Claude"]];
 const STALL_S = 90;
 let phaseSeen = "", phaseStart = 0, failCount = 0, lastErrorShown = "", installShown = false;
 function fmtDur(sec) {
@@ -762,7 +792,7 @@ function setHealth(level, text) {
   const h = $("#health"); h.className = "health " + level; $("#healthText").textContent = text;
 }
 function renderRun(s) {
-  const steps = STEPS.filter(([k]) => (k !== "place" || (settings.mode || "radius") === "radius") && (k !== "google" || settings.google_key_set));
+  const steps = STEPS.filter(([k]) => (k !== "place" || (settings.mode || "radius") === "radius") && (k !== "google" || settings.google_key_set) && (k !== "satz" || settings.claude_key_set));
   let cur = steps.findIndex(([, , ph]) => ph.includes(s.phase));
   if (s.phase === "Fertig") cur = steps.length;
   $("#steps").innerHTML = steps.map(([, label], i) =>
@@ -940,6 +970,10 @@ function fillSettings() {
   $("#optName").value = settings.my_name || "";
   $("#optGKey").value = ""; $("#optGKey").placeholder = settings.google_key_set ? `Gespeichert ${settings.google_key_hint || ""} · zum Ersetzen neuen einfügen` : "API-Schlüssel einfügen";
   $("#optGLimit").value = settings.google_limit ?? 900;
+  $("#optCKey").value = ""; $("#optCKey").placeholder = settings.claude_key_set ? `Gespeichert ${settings.claude_key_hint || ""} · zum Ersetzen neuen einfügen` : "Anthropic-API-Schlüssel einfügen";
+  $("#optCModel").value = settings.claude_model || "claude-opus-5-5";
+  $("#optCMax").value = settings.satz_max ?? 50;
+  $("#optAbout").value = settings.about_me || "";
   $("#gUsage").textContent = settings.google_key_set ? `Diesen Monat ${settings.google_used || 0} von ${settings.google_limit ?? 900} Abfragen genutzt.` : "";
   $("#folder").textContent = settings.folder || ""; $("#folder").title = settings.folder || "";
 }
@@ -948,6 +982,11 @@ for (const [id, key] of [["#optBroad", "broad"], ["#optFind", "find_websites"], 
   $(id).addEventListener("change", async (e) => { settings = (await api("/api/settings", { [key]: e.target.checked })).settings; });
 $("#optGKey").addEventListener("change", async (e) => { if (!e.target.value.trim()) return; settings = (await api("/api/settings", { google_key: e.target.value.trim() })).settings; fillSettings(); toast(settings.google_key_set ? "Google-Schlüssel gespeichert" : "Google-Schlüssel entfernt"); });
 $("#optGKey").addEventListener("keydown", async (e) => { if (e.key === "Enter" && !e.target.value.trim() && settings.google_key_set) { settings = (await api("/api/settings", { google_key: "" })).settings; fillSettings(); toast("Google-Schlüssel entfernt"); } });
+$("#optCKey").addEventListener("change", async (e) => { if (!e.target.value.trim()) return; settings = (await api("/api/settings", { claude_key: e.target.value.trim() })).settings; fillSettings(); toast("Anthropic-Schlüssel gespeichert"); });
+$("#optCKey").addEventListener("keydown", async (e) => { if (e.key === "Enter" && !e.target.value.trim() && settings.claude_key_set) { settings = (await api("/api/settings", { claude_key: "" })).settings; fillSettings(); toast("Anthropic-Schlüssel entfernt"); } });
+$("#optCModel").addEventListener("change", async (e) => { settings = (await api("/api/settings", { claude_model: e.target.value })).settings; });
+$("#optCMax").addEventListener("change", async (e) => { settings = (await api("/api/settings", { satz_max: +e.target.value || 0 })).settings; fillSettings(); });
+$("#optAbout").addEventListener("change", async (e) => { settings = (await api("/api/settings", { about_me: e.target.value })).settings; fillSettings(); toast("Gespeichert"); });
 $("#optGLimit").addEventListener("change", async (e) => { settings = (await api("/api/settings", { google_limit: +e.target.value || 0 })).settings; fillSettings(); });
 $("#optName").addEventListener("change", async (e) => { settings = (await api("/api/settings", { my_name: e.target.value.trim() })).settings; renderDetail(); });
 $("#pickFolder").addEventListener("click", async () => {

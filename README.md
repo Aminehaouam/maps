@@ -140,6 +140,30 @@ match, …sources…, other_emails, osm_email, contact_form, phone, notes, osm_i
 kept (matched by OSM id / ad number, else by name + address). Rows you gave a
 status or a note are kept even if a later run no longer finds them.
 
+## Firmensätze: "why this company" (optional)
+
+With your own Anthropic API key (app settings, or `--claude-key` / `ANTHROPIC_API_KEY`
+on the command line), JobFinder also reads each company's "Über uns",
+"Leistungen", "Referenzen", "Karriere", "Pflegekonzept" … pages and Claude
+writes, from those pages only:
+
+* `firmensatz` (Anschreiben, 1–2 sentences, ≤ 35 words) and `firmensatz_kurz`
+  (e-mail, 1 sentence, ≤ 18 words), from the applicant's view, B2 German;
+* `firma_offiziell`, `firma_im_satz` ("bei der … GmbH", "beim …"),
+  `ansprechpartner`, `email_bewerbung`, `bildet_aus`, `berufe_ausbildung`,
+  `fakt_original`, `quelle_url`, `sicherheit`, `satz_status` (ok / überspringen: reason).
+
+Every answer is checked in code: word counts, forbidden phrases and marketing
+words, no run of 6 words copied from the website, no type numbers or norms,
+first person, and an opening different from the previous three companies.
+A failing answer is rewritten once, otherwise the company is skipped with the
+reason. Skipped too: no e-mail, no website or no readable text, and companies
+you already gave a status (same e-mail, domain or name, in any of your lists).
+The columns are in the normal CSV (which the sender reads) and also in
+`<list>_firmensaetze.csv` with exactly these columns. Sentences once written
+are kept and not paid for again; at most N companies per search (default 50).
+The "Über mich" text in the settings is what the sentences are fitted to.
+
 ## Google Places (optional)
 
 In the app's settings you can paste a Google API key with the **Places API

@@ -288,7 +288,7 @@ class Profile:
 
 MAIL_BODY_AUSBILDUNG = """{anrede}
 
-gerne möchte ich mich um einen Ausbildungsplatz als {beruf} bei {firma} bewerben.
+gerne möchte ich mich um einen Ausbildungsplatz als {beruf} {bei_firma} bewerben. {firmensatz_kurz}
 
 Im Anhang finden Sie meine vollständigen Bewerbungsunterlagen als PDF-Datei.
 
@@ -299,7 +299,7 @@ Mit freundlichen Grüßen
 
 MAIL_BODY_JOB = """{anrede}
 
-hiermit bewerbe ich mich bei {firma} um eine Stelle als {beruf}.
+hiermit bewerbe ich mich {bei_firma} um eine Stelle als {beruf}. {firmensatz_kurz}
 
 Im Anhang finden Sie meine vollständigen Bewerbungsunterlagen als PDF-Datei.
 
