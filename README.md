@@ -133,12 +133,57 @@ Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
 ## CSV
 
 `name, type, address, website, email, ad_email, contact, evidence, status, status_date,
-my_notes, score, ad_title, ad_url, ad_start, ad_count, international, housing,
+my_notes, score, ad_title, ad_url, ad_start, ad_count, prioritaet, passung, passt,
+spricht_dagegen, pruefen, fachrichtung, anforderungen, alle_stellen, website_stellen, international, housing,
 match, …sources…, other_emails, osm_email, contact_form, phone, notes, osm_ids, lat, lon`.
 
 `status`, `status_date` and `my_notes` are yours. On every later run they are
 kept (matched by OSM id / ad number, else by name + address). Rows you gave a
 status or a note are kept even if a later run no longer finds them.
+
+## Elektroniker: every opening, sorted by how well it fits you
+
+For **Elektroniker · Job** (and Ausbildung) JobFinder grabs every related
+listing and rates each one against your profile, because every company asks
+for something different.
+
+* **All listings**: 28 Arbeitsagentur search words (Elektroniker, Elektriker,
+  Elektroinstallateur, Betriebselektriker, Industrieelektriker, Helfer Elektro,
+  Mechatroniker, Instandhalter, Servicetechniker, Inbetriebnahme,
+  Gebäudetechnik, SPS, Photovoltaik, Aufzug …). An ad counts when its title
+  *or* its Arbeitsagentur Beruf is Elektro-related. Kfz, engineering,
+  sales and Ausbildung ads are left out of the job list. Zeitarbeit ads are kept
+  but ranked down.
+* **Also on company websites**: job titles like "Elektroniker (m/w/d)" on
+  Karriere pages, even if they never reach the Arbeitsagentur.
+* **More companies to write to**: the broad search adds named factories
+  (`man_made=works`, `industrial=factory` …). They need Betriebselektriker and
+  train Elektroniker für Betriebstechnik.
+* **Fit score 0–100 and priority A–D for every ad**, with the reasons quoted
+  from the ad. The score checks:
+  * the kind of job: Elektro, helper, related, or Meister/Techniker
+  * Quereinstieg (the ad text or the Arbeitsagentur flag)
+  * whether a finished Ausbildung is required, or "vergleichbar" also counts
+  * Meister/Techniker/Studium, or years of experience asked for
+  * German level vs. yours
+  * driving licence vs. yours
+  * your experience (SPS, Schutztechnik, Schaltpläne, Fehlersuche, Sensoren,
+    Motoren, Installation)
+  * Fachrichtung
+  * openness to applicants from abroad, help with housing, Tarifvertrag
+  * Zeitarbeit: with a work visa usually not allowed (AufenthG § 40)
+  * Minijob, contract type, salary
+  * the ad's age
+* Settings → **Mein Profil für die Passung**: German level, driving licence,
+  qualification (recognised / from abroad / none), "I need a visa".
+* Results:
+  * In the main list, columns `prioritaet, passung, passt, spricht_dagegen,
+    pruefen, fachrichtung, anforderungen, alle_stellen, website_stellen`. The
+    list is sorted A → D.
+  * `<list>_stellen.csv` has **one row per opening**, best fit first, with
+    salary, contract, the online application link, e-mail and contact person.
+  * Companies without any opening get C (write an initiative application),
+    or B when their website says they hire or train.
 
 ## Firmensätze: "why this company" (optional)
 

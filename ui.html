@@ -164,6 +164,19 @@ main { display: grid; grid-template-columns: minmax(360px, 44%) 1fr; min-height:
 .row[aria-selected="true"] .tag.trains { background: #fff; }
 .tag.ad { background: #FFF4D6; color: #7A5300; font-weight: 600; }
 .tag.dup { background: var(--s-absage-bg); color: var(--s-absage); }
+.tag.prio { font-weight: 700; font-variant-numeric: tabular-nums; }
+.tag.prio-A { background: var(--s-zusage-bg); color: var(--s-zusage); }
+.tag.prio-B { background: var(--kasack-wash); color: var(--kasack-deep); }
+.tag.prio-C { background: var(--s-nein-bg); color: var(--s-nein); }
+.tag.prio-D { background: var(--s-absage-bg); color: var(--s-absage); }
+.fitlist { margin: 6px 0 0; padding-left: 18px; }
+.fitlist li { margin: 3px 0; }
+.fitlist.plus li::marker { content: "+  "; color: var(--s-zusage); font-weight: 700; }
+.fitlist.minus li::marker { content: "–  "; color: var(--s-absage); font-weight: 700; }
+.fitlist.check li::marker { content: "?  "; color: var(--s-beworben); font-weight: 700; }
+.openings { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13.5px; }
+.openings td { padding: 5px 8px 5px 0; border-top: 1px solid var(--line-2); vertical-align: top; }
+.openings td:first-child { white-space: nowrap; }
 .tags { display: flex; gap: 4px; }
 .more { display: block; width: 100%; padding: 14px; border: 0; background: var(--paper); color: var(--kasack-deep); cursor: pointer; font-weight: 600; }
 .callout { background: var(--s-beworben-bg); color: #6E4600; border-radius: var(--r-s); padding: 10px 14px; margin: 0 0 18px; max-width: 760px; }
@@ -359,6 +372,7 @@ body.empty .bar { display: none; }
       <button class="chip" data-f="all" aria-pressed="true">Alle <b id="c-all">0</b></button>
       <button class="chip" data-f="mail" aria-pressed="false">Mit E-Mail <b id="c-mail">0</b></button>
       <button class="chip" data-f="trains" aria-pressed="false"><span id="evLabel">Bilden aus</span> <b id="c-trains">0</b></button>
+      <button class="chip" data-f="fit" aria-pressed="false" title="Priorität A oder B: die Stelle passt zu deinem Profil">Passt gut <b id="c-fit">0</b></button>
       <button class="chip" data-f="ad" aria-pressed="false">Mit Stellenanzeige <b id="c-ad">0</b></button>
       <button class="chip" data-f="intl" aria-pressed="false">International <b id="c-intl">0</b></button>
       <button class="chip" data-f="open" aria-pressed="false">Noch offen <b id="c-open">0</b></button>
@@ -393,11 +407,20 @@ body.empty .bar { display: none; }
     <label class="opt"><input type="checkbox" id="optAds">
       <span>Stellenanzeigen der Arbeitsagentur einbeziehen<small>Betriebe, die gerade aktiv suchen, kommen nach oben. Die Anzeige nennt oft Ansprechperson und Bewerbungs-E-Mail.</small></span></label>
     <label class="opt"><input type="checkbox" id="optZeit">
-      <span>Zeitarbeitsfirmen und Personalvermittler einbeziehen<small>Aus: nur Betriebe, die selbst einstellen. Für einen festen Vertrag meist besser.</small></span></label>
+      <span>Zeitarbeitsfirmen und Personalvermittler einbeziehen<small>Aus: nur Betriebe, die selbst einstellen. Für einen festen Vertrag meist besser. Bei „Elektroniker · Job“ werden alle Anzeigen gezeigt, Zeitarbeit aber als D einsortiert.</small></span></label>
     <label class="opt"><input type="checkbox" id="optBroad">
       <span>Breite Suche<small>Auch verwandte Betriebe, die oft ausbilden oder einstellen (z. B. Rehakliniken, Industrie, Stadtwerke, Cafés mit Küche). Etwas mehr unpassende Einträge.</small></span></label>
     <label class="opt"><input type="checkbox" id="optFind">
       <span>Fehlende Websites suchen<small>Für Betriebe ohne Website in OpenStreetMap. Eine Website zählt nur, wenn dort Adresse oder Telefonnummer des Betriebs steht.</small></span></label>
+    <div class="opt" style="display:block">
+      <span>Mein Profil für die Passung<small>Bei Elektroniker vergleicht JobFinder jede Anzeige mit dir: was passt, was dagegen spricht, was du prüfen solltest. Daraus wird eine Priorität A (sehr passend) bis D (schwierig).</small></span>
+      <div style="display:flex;gap:12px;margin-top:8px;align-items:center;flex-wrap:wrap;font-size:13.5px">
+        <label>Deutsch <select id="optDe"><option>A2</option><option>B1</option><option>B2</option><option>C1</option><option>C2</option></select></label>
+        <label>Führerschein B <select id="optFs"><option value="ja">ja</option><option value="nein">nein</option><option value="unbekannt">noch nicht eingetragen</option></select></label>
+        <label>Berufsabschluss <select id="optAbs"><option value="ausland">aus dem Ausland, nicht anerkannt</option><option value="anerkannt">in Deutschland anerkannt</option><option value="keiner">keiner</option></select></label>
+        <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="optVisa"> Ich brauche ein Visum</label>
+      </div>
+    </div>
     <div class="opt" style="display:block">
       <span>Google Places (freiwillig)<small>Mit deinem eigenen Google-API-Schlüssel findet JobFinder Websites und Telefonnummern von Betrieben, die OpenStreetMap nicht kennt, und erkennt dauerhaft geschlossene Betriebe. Ohne Schlüssel läuft alles wie bisher. Google verlangt dafür ein Konto mit Zahlungsdaten; mit einer Grenze unter dem kostenlosen Monatskontingent (laut Google ca. 1.000 Abfragen) sollte nichts anfallen. Prüf die aktuellen Preise in der Google Cloud Console.</small></span>
       <div style="display:flex;gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap">
@@ -446,6 +469,7 @@ const STATUSES = [
   ["Absage", "Absage", "absage"],
   ["nicht passend", "Nicht passend", "nein"],
 ];
+const PRIO_TEXT = { A: "A: sehr passend", B: "B: passend", C: "C: möglich (Initiativbewerbung)", D: "D: schwierig" };
 const FOLLOW_DAYS = 10;      // after this many days without answer: follow up
 const PAGE = 300;            // rows drawn at once (whole-Germany lists are long)
 let INFO = { profiles: [], states: [] };
@@ -540,6 +564,7 @@ function rowMatches(r, f) {
   if (f === "mail") return !!r.email;
   if (f === "trains") return r.evidence === "yes";
   if (f === "ad") return !!r.ad_url;
+  if (f === "fit") return r.prioritaet === "A" || r.prioritaet === "B";
   if (f === "intl") return !!r.international && !r.international.startsWith("nein");
   if (f === "open") return !r.status;
   if (f === "follow") return needsFollow(r);
@@ -550,7 +575,7 @@ function rowMatches(r, f) {
 function visible() {
   const q = $("#q").value.trim().toLowerCase();
   const out = rows.map((r, i) => [r, i]).filter(([r]) => rowMatches(r, filter) &&
-    (!q || `${r.name} ${r.address} ${r.type} ${r.email} ${r.contact} ${r.my_notes} ${r.status}`.toLowerCase().includes(q)));
+    (!q || `${r.name} ${r.address} ${r.type} ${r.email} ${r.contact} ${r.my_notes} ${r.status} ${r.alle_stellen || ""} ${r.fachrichtung || ""}`.toLowerCase().includes(q)));
   const s = $("#sort").value;
   if (s === "name") out.sort((a, b) => a[0].name.localeCompare(b[0].name, "de"));
   else if (s === "town") out.sort((a, b) => town(a[0]).localeCompare(town(b[0]), "de") || a[0].name.localeCompare(b[0].name, "de"));
@@ -558,8 +583,9 @@ function visible() {
   return out;
 }
 function counts() {
-  for (const f of ["all", "mail", "trains", "ad", "intl", "open", "manual", "follow", "done"])
+  for (const f of ["all", "mail", "trains", "fit", "ad", "intl", "open", "manual", "follow", "done"])
     $("#c-" + f).textContent = rows.filter((r) => rowMatches(r, f)).length;
+  document.querySelector('.chip[data-f="fit"]').hidden = !rows.some((r) => r.prioritaet);
 }
 function renderList() {
   counts();
@@ -571,7 +597,8 @@ function renderList() {
       <div class="name">${esc(r.name)}</div>
       <div class="flags">
         <span class="tags">
-          ${r.ad_url ? `<span class="tag ad">Anzeige</span>` : ""}
+          ${r.prioritaet ? `<span class="tag prio prio-${esc(r.prioritaet)}" title="${esc(PRIO_TEXT[r.prioritaet] || "")}">${esc(r.prioritaet)}${r.passung ? " " + esc(r.passung) : ""}</span>` : ""}
+          ${r.ad_url ? `<span class="tag ad">Anzeige${+r.ad_count > 1 ? " ×" + esc(r.ad_count) : ""}</span>` : ""}
           ${r.evidence === "yes" ? `<span class="tag trains">${esc(P().evidence_label)}</span>` : ""}
         </span>
         ${r.status ? `<span class="tag ${statusClass(r.status)}">${needsFollow(r) ? "nachfassen" : esc(r.status)}</span>`
@@ -619,6 +646,21 @@ function liveView(s) {
     ${recent.length ? `<ol>${recent.map((x) => `<li><span class="n">${esc(x.name)}</span><span class="r ${x.mail || x.ev ? "hit" : ""}">${[x.mail ? "E-Mail gefunden" : "", x.ev ? P().evidence_label : ""].filter(Boolean).join(", ") || "nichts gefunden"}</span></li>`).join("")}</ol>` : ""}
   </div>`;
 }
+function fitSection(r) {
+  const li = (s, cls) => s ? `<ul class="fitlist ${cls}">${s.split(" · ").map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+  const ops = (r.alle_stellen || "").split(" ;; ").filter(Boolean).map((x) => x.split(" | "));
+  return `<div class="section">
+    <h2>Passung für dich</h2>
+    <div><span class="tag prio prio-${esc(r.prioritaet)}" style="font-size:14px;padding:3px 10px">${esc(PRIO_TEXT[r.prioritaet] || r.prioritaet)}${r.passung ? ` · ${esc(r.passung)} von 100` : ""}</span>
+      ${r.fachrichtung ? `<span class="since" style="margin-left:8px">${esc(r.fachrichtung)}</span>` : ""}</div>
+    ${r.anforderungen ? `<div class="since" style="margin-top:6px">${esc(r.anforderungen)}</div>` : ""}
+    ${li(r.passt, "plus")}${li(r.spricht_dagegen, "minus")}${li(r.pruefen, "check")}
+    ${ops.length > 1 ? `<table class="openings">${ops.map(([lv, title, url, src]) => {
+      const [l, n] = lv.split(" ");
+      return `<tr><td><span class="tag prio prio-${esc(l)}">${esc(l)} ${esc(n)}</span></td><td>${link(url, title)}${src === "Website" ? ` <span class="since">(Website)</span>` : ""}</td></tr>`; }).join("")}</table>` : ""}
+    <div class="source">Aus dem Text der Anzeige und deinem Profil (Einstellungen). Bitte die Anzeige selbst lesen, bevor du dich bewirbst.</div>
+  </div>`;
+}
 function renderDetail() {
   const d = $("#detail"), r = rows[selected];
   document.body.classList.toggle("empty", !rows.length);
@@ -636,6 +678,8 @@ function renderDetail() {
     ${r.elsewhere ? `<p class="callout red">Schon in einer anderen Liste bearbeitet: ${esc(r.elsewhere)}. Nicht zweimal bewerben.</p>` : ""}
     ${needsFollow(r) ? `<p class="callout">Vor ${ds} Tagen beworben, noch keine Antwort. Ruf kurz an oder schreib eine freundliche Nachfrage. Das zeigt Interesse und bringt oft die Entscheidung.</p>` : ""}
     ${(r.notes || "").includes("Zeitarbeit") || (r.notes || "").includes("Personalvermittlung") ? `<p class="callout">Laut Anzeige ${esc((r.notes.match(/Zeitarbeit|Personalvermittlung/) || [""])[0])}. Für einen festen Vertrag direkt beim Betrieb ist ein anderer Arbeitgeber meist besser.</p>` : ""}
+
+    ${r.prioritaet ? fitSection(r) : ""}
 
     ${r.ad_url ? `<div class="section">
       <h2>Aktuelle Stellenanzeige${+r.ad_count > 1 ? `n (${esc(r.ad_count)})` : ""}</h2>
@@ -974,6 +1018,8 @@ function fillSettings() {
   $("#optCModel").value = settings.claude_model || "claude-opus-5-5";
   $("#optCMax").value = settings.satz_max ?? 50;
   $("#optAbout").value = settings.about_me || "";
+  $("#optDe").value = settings.fit_deutsch || "B2"; $("#optFs").value = settings.fit_fuehrerschein || "unbekannt";
+  $("#optAbs").value = settings.fit_abschluss || "ausland"; $("#optVisa").checked = settings.fit_visum !== false;
   $("#gUsage").textContent = settings.google_key_set ? `Diesen Monat ${settings.google_used || 0} von ${settings.google_limit ?? 900} Abfragen genutzt.` : "";
   $("#folder").textContent = settings.folder || ""; $("#folder").title = settings.folder || "";
 }
@@ -987,6 +1033,9 @@ $("#optCKey").addEventListener("keydown", async (e) => { if (e.key === "Enter" &
 $("#optCModel").addEventListener("change", async (e) => { settings = (await api("/api/settings", { claude_model: e.target.value })).settings; });
 $("#optCMax").addEventListener("change", async (e) => { settings = (await api("/api/settings", { satz_max: +e.target.value || 0 })).settings; fillSettings(); });
 $("#optAbout").addEventListener("change", async (e) => { settings = (await api("/api/settings", { about_me: e.target.value })).settings; fillSettings(); toast("Gespeichert"); });
+for (const [id, key] of [["#optDe", "fit_deutsch"], ["#optFs", "fit_fuehrerschein"], ["#optAbs", "fit_abschluss"]])
+  $(id).addEventListener("change", async (e) => { settings = (await api("/api/settings", { [key]: e.target.value })).settings; toast("Gespeichert. Gilt ab der nächsten Suche."); });
+$("#optVisa").addEventListener("change", async (e) => { settings = (await api("/api/settings", { fit_visum: e.target.checked })).settings; toast("Gespeichert. Gilt ab der nächsten Suche."); });
 $("#optGLimit").addEventListener("change", async (e) => { settings = (await api("/api/settings", { google_limit: +e.target.value || 0 })).settings; fillSettings(); });
 $("#optName").addEventListener("change", async (e) => { settings = (await api("/api/settings", { my_name: e.target.value.trim() })).settings; renderDetail(); });
 $("#pickFolder").addEventListener("click", async () => {

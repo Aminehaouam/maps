@@ -29,6 +29,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import firmensatz
+import fit as fitmod
 import jobfinder as pf
 from profiles import PROFILES, STATES
 
@@ -131,6 +132,10 @@ class State:
         self.settings.setdefault("claude_model", "claude-opus-5-5")
         self.settings.setdefault("satz_max", 50)
         self.settings.setdefault("about_me", firmensatz.ABOUT_ME_DEFAULT)
+        self.settings.setdefault("fit_deutsch", "B2")
+        self.settings.setdefault("fit_fuehrerschein", "unbekannt")
+        self.settings.setdefault("fit_abschluss", "ausland")
+        self.settings.setdefault("fit_visum", True)
         self.current_file = ""
         self._contacted_cache: dict = {}
         self.services: dict = {}          # place / map / ads / web -> {level, text, t}
@@ -258,7 +263,7 @@ class State:
                           places_key=st.get("google_key", ""), places_limit=int(st.get("google_limit", 900) or 0),
                           satz_key=st.get("claude_key", ""), satz_model=st.get("claude_model", ""),
                           satz_about=st.get("about_me", ""), satz_max=int(st.get("satz_max", 50) or 0),
-                          applied=self.applied_keys(out),
+                          applied=self.applied_keys(out), me=fitmod.Me.from_settings(st),
                           delimiter=";", stop=self.stop)
             done_file = str(out)
             if any("map queries failed" in line for line in self.logs):
@@ -314,7 +319,7 @@ def public_settings(st: dict) -> dict:
 
 
 def static_info() -> dict:
-    return {"profiles": [{"key": p.key, "label": p.label, "title": p.title, "kind": p.kind,
+    return {"profiles": [{"key": p.key, "label": p.label, "title": p.title, "kind": p.kind, "rate_fit": p.rate_fit,
                           "evidence_label": p.evidence_label, "evidence_long": p.evidence_long,
                           "mail_subject": p.mail_subject, "mail_body": p.mail_body}
                          for p in PROFILES.values()],
@@ -454,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
             STATE.stop.set()
             return self._json({"ok": True})
         if path == "/api/settings":
-            for k in ("broad", "find_websites", "use_ads", "zeitarbeit"):
+            for k in ("broad", "find_websites", "use_ads", "zeitarbeit", "fit_visum"):
                 if k in b:
                     STATE.settings[k] = bool(b[k])
             for k in ("my_name", "profile", "mode", "state"):
@@ -468,6 +473,12 @@ class Handler(BaseHTTPRequestHandler):
                 STATE.settings["claude_key"] = re.sub(r"\s+", "", str(b["claude_key"]))[:300]
             if b.get("claude_model") in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"):
                 STATE.settings["claude_model"] = b["claude_model"]
+            if b.get("fit_deutsch") in fitmod.LEVELS:
+                STATE.settings["fit_deutsch"] = b["fit_deutsch"]
+            if b.get("fit_fuehrerschein") in ("ja", "nein", "unbekannt"):
+                STATE.settings["fit_fuehrerschein"] = b["fit_fuehrerschein"]
+            if b.get("fit_abschluss") in ("anerkannt", "ausland", "keiner"):
+                STATE.settings["fit_abschluss"] = b["fit_abschluss"]
             if "about_me" in b:
                 STATE.settings["about_me"] = str(b["about_me"])[:3000].strip() or firmensatz.ABOUT_ME_DEFAULT
             if "satz_max" in b:
@@ -675,6 +686,10 @@ def selftest(report: str) -> int:
         ok &= PROFILES["pflege"].classify({"amenity": "bank", "name": "Sparkasse Klinikum"}) is None
         ok &= PROFILES["elektro-job"].classify({"craft": "electrician", "name": "Elektro Test"}) is not None
         ok &= PROFILES["gastro"].classify({"tourism": "hotel", "name": "Hotel Test"}) is not None
+        f = fitmod.assess({"stellenangebotsTitel": "Elektroniker (m/w/d)"},
+                          {"stellenangebotsBeschreibung": "Fehlersuche an SPS. Gute Deutschkenntnisse (B2)."},
+                          "job", fitmod.Me())
+        ok &= f["level"] in "AB" and f["fit"] > 50
         lines.append(f"profiles: {ok}")
         r = requests.get("https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v6/jobs",
                          params={"was": "Elektroniker", "angebotsart": 4, "size": 1},

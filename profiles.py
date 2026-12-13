@@ -162,8 +162,18 @@ _ELEKTRO_BAD_AMENITY = {"charging_station", "parking", "fuel", "vending_machine"
                         "recycling", "waste_disposal", "school", "kindergarten"}
 
 
+_INDUSTRY = {"factory", "manufacturing", "electrical", "chemical", "food_industry", "brewery", "sawmill",
+             "machine_shop", "refinery", "automotive_industry", "aerospace", "paper_mill", "steelmaking",
+             "distributor", "logistics", "warehouse", "printing", "plastic", "metal_processing"}
+_NOT_INDUSTRY_RE = re.compile(r"gebiet|gewerbepark|industriepark|\bpark\b|zone|lagerplatz|historisch|museum|"
+                              r"ruine|ehemalig|bauhof|deponie|wertstoff|autohaus|kläranlage|wasserwerk\s*alt|"
+                              r"hauptgebäude|halle\s*\d|tor\s*\d|parkplatz", re.I)
+
+
 def classify_elektro(tags: dict, broad: bool = True) -> tuple[str, str] | None:
-    if _base_reject(tags):
+    industrial = broad and (tags.get("industrial") in _INDUSTRY or tags.get("man_made") == "works") \
+        and not any(k in tags for k in ("highway", "railway", "boundary", "natural", "waterway", "place"))
+    if _base_reject(tags) and not industrial:
         return None
     name = _name(tags)
     if ELEKTRO_EXCLUDE_RE.search(name) or tags.get("amenity") in _ELEKTRO_BAD_AMENITY:
@@ -193,8 +203,12 @@ def classify_elektro(tags: dict, broad: bool = True) -> tuple[str, str] | None:
         if shop:
             return None
         return "Technik- / Industriebetrieb", f"broad: name~{m.group(0)}"
-    if tags.get("man_made") == "works" and (tags.get("website") or tags.get("contact:website")):
-        return "Industriebetrieb", "broad: man_made=works"
+    if tags.get("man_made") == "works" or tags.get("industrial") in _INDUSTRY:
+        # factories need Betriebselektriker and train Elektroniker für Betriebstechnik
+        if _NOT_INDUSTRY_RE.search(name):
+            return None
+        why = "man_made=works" if tags.get("man_made") == "works" else f"industrial={tags['industrial']}"
+        return "Industriebetrieb", f"broad: {why}"
     return None
 
 
@@ -284,6 +298,9 @@ class Profile:
     priority_types: tuple = ()  # crawled first on big searches
     domain_generic: set = field(default_factory=set)
     ba_title_exclude: str = r"duales?\s+studium|bachelor|studiengang|praktikum|werkstudent|minijob|ingenieur"
+    ba_beruf_exclude: str = ""   # Arbeitsagentur Beruf of the ad that is never yours
+    rate_fit: bool = False       # score every ad against your profile (fit.py)
+    always_agencies: bool = False   # keep temp agencies (ranked down) instead of dropping them
 
 
 MAIL_BODY_AUSBILDUNG = """{anrede}
@@ -421,10 +438,25 @@ _PFLEGE_BROAD_TAGS = [
 ]
 _ELEKTRO_TAGS = ['["craft"="electrician"]', '["office"="energy_supplier"]', '["craft"="photovoltaic"]',
                  '["craft"="solar"]']
-_ELEKTRO_BROAD_TAGS = ['["shop"="electrical"]', '["craft"="electronics_repair"]', '["craft"="hvac"]']
+_ELEKTRO_BROAD_TAGS = ['["shop"="electrical"]', '["craft"="electronics_repair"]', '["craft"="hvac"]',
+                       '["man_made"="works"]["name"]', '["industrial"]["name"]']
 _GASTRO_TAGS = ['["tourism"="hotel"]', '["amenity"="restaurant"]']
 _GASTRO_BROAD_TAGS = ['["amenity"="events_venue"]', '["amenity"="conference_centre"]',
                       '["craft"="caterer"]', '["amenity"="biergarten"]', '["tourism"="guest_house"]']
+
+# every search word that finds Elektro jobs at the Arbeitsagentur (tested: each adds ads the others miss)
+ELEKTRO_JOB_TERMS = ["Elektroniker", "Elektriker", "Elektroinstallateur", "Elektrofachkraft", "Elektromonteur",
+                     "Betriebselektriker", "Industrieelektriker", "Elektrohelfer", "Helfer Elektro",
+                     "Elektrotechnik", "Elektroanlagenmonteur", "Energieelektroniker", "Mechatroniker",
+                     "Instandhalter", "Servicetechniker", "Inbetriebnahme", "Gebäudetechnik", "Haustechniker",
+                     "Steuerungstechnik", "SPS", "Schaltanlagen", "Photovoltaik", "Aufzug", "Netzmonteur",
+                     "Kabelmonteur", "Sicherheitstechnik", "Kältetechnik", "Prüftechniker"]
+# an ad counts when its title or its Arbeitsagentur Beruf has one of these
+ELEKTRO_RELATED_RE = (r"elektr|mechatroni|automatisier|steuerung|\bsps\b|schaltanlag|schaltschrank|photovoltaik|"
+                      r"\bpv\b|solar|aufzug|netzmonteur|kabel|instandhalt|betriebstechni|servicetechni|wartung|"
+                      r"prüftechni|messtechni|energietechni|gebäudetechni|haustechni|anlagentechni|inbetriebn|"
+                      r"blitzschutz|sicherheitstechni|brandmelde|kommunikationstechni|antriebstechni|kältetechni|"
+                      r"klimatechni|kälteanlagen|helfer/in - elektro")
 
 _ELEKTRO_GENERIC = {"elektro", "elektrotechnik", "elektroanlagen", "elektroinstallation", "elektromeister",
                     "elektrobau", "elektrodienst", "elektroservice", "gebaeudetechnik", "haustechnik",
@@ -456,7 +488,12 @@ PROFILES: dict[str, Profile] = {
         evidence_long="Bildet nachweislich Elektroniker/innen aus",
         classify=classify_elektro, tag_filters=_ELEKTRO_TAGS, broad_tag_filters=_ELEKTRO_BROAD_TAGS,
         name_re=ELEKTRO_NAME_RE, broad_name_re=ELEKTRO_BROAD_NAME_RE, evidence=ELEKTRO_AUSB_EVIDENCE,
-        ba_terms=["Elektroniker"], ba_angebotsart=4, ba_title_re=r"elektroni|elektriker|mechatroni",
+        ba_terms=["Elektroniker", "Elektroniker Betriebstechnik", "Elektroniker Automatisierungstechnik",
+                  "Elektroniker Energie- und Gebäudetechnik", "Elektroniker Geräte und Systeme",
+                  "Elektroanlagenmonteur"],
+        ba_angebotsart=4, ba_title_re=r"elektroni|elektriker|elektroanlagen|mechatroni",
+        ba_beruf_exclude=r"kraftfahrzeug|kfz|zweirad|land- und baumaschinen|karosserie",
+        rate_fit=True,
         mail_subject="Bewerbung um einen Ausbildungsplatz als Elektroniker (m/w/d)",
         mail_body=MAIL_BODY_AUSBILDUNG.replace("{beruf}", "Elektroniker (m/w/d)"),
         type_rank={"Elektrobetrieb": 0, "Energieversorger / Stadtwerke": 1, "Industriebetrieb": 2,
@@ -470,7 +507,14 @@ PROFILES: dict[str, Profile] = {
         evidence_long="Sucht nachweislich Elektroniker/innen oder Elektriker/innen",
         classify=classify_elektro, tag_filters=_ELEKTRO_TAGS, broad_tag_filters=_ELEKTRO_BROAD_TAGS,
         name_re=ELEKTRO_NAME_RE, broad_name_re=ELEKTRO_BROAD_NAME_RE, evidence=ELEKTRO_JOB_EVIDENCE,
-        ba_terms=["Elektroniker", "Elektriker"], ba_angebotsart=1, ba_title_re=r"elektroni|elektriker|elektrofach|elektromonteur",
+        ba_terms=ELEKTRO_JOB_TERMS, ba_angebotsart=1, ba_title_re=ELEKTRO_RELATED_RE,
+        ba_title_exclude=r"duales?\s+studium|bachelor|master\b|studiengang|praktikum|werkstudent|minijob|"
+                         r"ingenieur|\bkfz\b|kraftfahrzeug|fahrzeugtechni|zweirad|karosserie|landmaschin|"
+                         r"baumaschin|nutzfahrzeug|\blkw\b|verkäufer|vertrieb|kaufm|kauffrau|disponent|"
+                         r"einkäufer|sachbearbeit|auszubildende|ausbildung\s+(?:zum|zur|als)",
+        ba_beruf_exclude=r"ingenieur|kraftfahrzeug|kfz|zweirad|land- und baumaschinen|karosserie|feinoptik|"
+                         r"informatik|servicetechniker/in - it|kaufm|verkäufer",
+        rate_fit=True, always_agencies=True,
         mail_subject="Bewerbung als Elektroniker (m/w/d)",
         mail_body=MAIL_BODY_JOB.replace("{beruf}", "Elektroniker (m/w/d)"),
         type_rank={"Elektrobetrieb": 0, "Energieversorger / Stadtwerke": 1, "Industriebetrieb": 2,

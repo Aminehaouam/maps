@@ -54,6 +54,7 @@ from bs4 import BeautifulSoup
 
 import arbeitsagentur as ba
 import firmensatz
+import fit as fitmod
 import places
 from profiles import (HOUSING_RE, PROFILES, international_flag, STATES, Profile, find_evidence,
                       find_flag)
@@ -102,6 +103,8 @@ CSV_FIELDS = [
     "name", "type", "address", "website", "email", "ad_email", "contact", "evidence", "status",
     "status_date", "my_notes", "score",
     "ad_title", "ad_url", "ad_start", "ad_count",
+    "prioritaet", "passung", "passt", "spricht_dagegen", "pruefen", "fachrichtung", "anforderungen",
+    "alle_stellen", "website_stellen",
     "international", "housing",
     "firma_offiziell", "firma_im_satz", "ansprechpartner", "email_bewerbung", "bildet_aus", "berufe_ausbildung",
     "firmensatz", "firmensatz_kurz", "fakt_original", "quelle_url", "sicherheit", "satz_status",
@@ -110,7 +113,7 @@ CSV_FIELDS = [
     "website_source", "other_emails", "osm_email", "contact_form", "phone", "notes", "osm_ids", "lat", "lon",
 ]
 USER_FIELDS = ("status", "status_date", "my_notes")   # yours: kept on every run
-RESULT_VERSION = 14   # bump when website extraction changes, so cached results are re-read
+RESULT_VERSION = 15   # bump when website extraction changes, so cached results are re-read
 
 # --------------------------------------------------------------------------
 # small helpers
@@ -446,6 +449,7 @@ class Employer:
     housing: str = ""
     housing_source: str = ""
     ads: list = field(default_factory=list)      # Arbeitsagentur ads of this employer
+    site_jobs: str = ""          # job titles on the company's own website: "title | url ;; ..."
     notes: list = field(default_factory=list)
 
 
@@ -1492,6 +1496,30 @@ def keep_fact_page(emp: Employer, soup: BeautifulSoup, url: str, ltxt: str, kind
         emp.fact_pages.append({"kind": fk, "url": url, "text": text[:limit]})
 
 
+GENDER_RE = re.compile(r"\(\s*[mwdxfgn]{1,3}\s*/\s*[mwdxfgn]{1,3}(?:\s*/\s*[mwdxfgn]{1,3})?\s*\)|"
+                       r"\b[mw]\s*/\s*[wm]\s*/\s*[dx]\b|\(all genders?\)|\(gn\)|\(d/m/w\)|\(w/m/d\)", re.I)
+
+
+def add_site_jobs(emp: Employer, text: str, url: str, profile: Profile) -> None:
+    """Openings the company lists on its own website, often not at the Arbeitsagentur."""
+    rel = re.compile(profile.ba_title_re, re.I)
+    excl = re.compile(profile.ba_title_exclude, re.I)
+    want_ausb = profile.kind == "ausbildung"
+    have = {t.split(" | ")[0].lower() for t in emp.site_jobs.split(" ;; ") if t}
+    for line in text.split("\n"):
+        line = line.strip(" -•*|>")
+        if not (8 <= len(line) <= 140) or not GENDER_RE.search(line) or not rel.search(line):
+            continue
+        is_ausb = bool(re.search(r"ausbildung|azubi|auszubildende", line, re.I))
+        if is_ausb != want_ausb or (not want_ausb and excl.search(line)):
+            continue
+        title = re.sub(r"\s+", " ", line)
+        if title.lower() in have or len(have) >= 8:
+            continue
+        have.add(title.lower())
+        emp.site_jobs = " ;; ".join(x for x in (emp.site_jobs, f"{title} | {url}") if x)
+
+
 def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
     if not emp.website:
         emp.notes.append("no website in OSM")
@@ -1607,6 +1635,8 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
                 emp.housing, emp.housing_source = fl[:200], src
         if COLLECT_FACTS:
             keep_fact_page(emp, soup, src, ltxt, kind)
+        if profile.rate_fit and kind in ("karriere", "ausbildung", "start") and not offtopic:
+            add_site_jobs(emp, text, src, profile)
         return links
 
     root = f"{urllib.parse.urlparse(first['final_url']).scheme}://{urllib.parse.urlparse(first['final_url']).netloc}"
@@ -1735,6 +1765,8 @@ def score_employer(e: Employer) -> int:
         s -= 6
     if any("Zeitarbeit" in n or "Personalvermittlung" in n for n in e.notes):
         s -= 2
+    if RATE_FIT:
+        s += {"A": 4, "B": 2, "C": 0, "D": -3}[prioritize(e, PROFILE_KIND)["prioritaet"]]
     return s
 
 
@@ -1746,6 +1778,7 @@ def employer_to_row(e: Employer) -> dict:
         "status_date": "", "my_notes": "", "score": str(score_employer(e)),
         "ad_title": ad.get("title", ""), "ad_url": ad.get("url", ""), "ad_start": ad.get("start", ""),
         "ad_count": str(len(e.ads)) if e.ads else "",
+        **(prioritize(e, PROFILE_KIND) if RATE_FIT else {}),
         "international": e.international, "housing": e.housing,
         "match": " | ".join(e.match), "website_source": e.website_source, "osm_email": e.osm_email, "contact_form": e.contact_form, "ad_email": e.ad_email,
         **{k: e.satz.get(k, "") for k in firmensatz.FIELDS},
@@ -1788,7 +1821,8 @@ def write_csv(path: Path, emps: list[Employer], delimiter: str) -> list[dict]:
             r["notes"] = (r["notes"] + "; not in latest run").strip("; ")
         rows.append(r)
 
-    rows.sort(key=lambda r: (-int(r.get("score") or 0), TYPE_RANK.get(r["type"], 99), r["name"].lower()))
+    rows.sort(key=lambda r: (PRIO_RANK.get(r.get("prioritaet") or "", 2.5), -int(r.get("passung") or 0),
+                             -int(r.get("score") or 0), TYPE_RANK.get(r["type"], 99), r["name"].lower()))
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     with open(tmp, "w", newline="", encoding="utf-8-sig") as f:
@@ -1815,8 +1849,11 @@ AGENCY_RE = re.compile(
 def fetch_ads(profile: Profile, place: dict, client: ba.BAClient, zeitarbeit: bool) -> list[dict]:
     title_re = re.compile(profile.ba_title_re, re.I)
     excl_re = re.compile(profile.ba_title_exclude, re.I)
+    beruf_excl = re.compile(profile.ba_beruf_exclude, re.I) if profile.ba_beruf_exclude else None
+    zeitarbeit = zeitarbeit or profile.always_agencies
     items: dict[str, dict] = {}
-    for term in profile.ba_terms:
+    for i, term in enumerate(profile.ba_terms):
+        status("ads", "busy", f"sucht „{term}“ ({i + 1} von {len(profile.ba_terms)})")
         kw = {}
         if place["mode"] == "radius":
             kw = {"wo": place["city"], "umkreis": max(1, int(round(place["radius"])))}
@@ -1826,8 +1863,12 @@ def fetch_ads(profile: Profile, place: dict, client: ba.BAClient, zeitarbeit: bo
                             on_page=lambda n, t: progress("Stellenanzeigen laden", n, t), **kw)
         for it in res:
             title = it.get("stellenangebotsTitel", "")
-            if title_re.search(title + " " + it.get("hauptberuf", "")) and not excl_re.search(title):
-                items[it.get("referenznummer", "")] = it
+            berufe = " | ".join([it.get("hauptberuf", ""), *(it.get("alleBerufe") or [])])
+            if not title_re.search(title + " " + berufe) or excl_re.search(title):
+                continue
+            if beruf_excl and beruf_excl.search(it.get("hauptberuf", "")) and not re.search(r"elektr", title, re.I):
+                continue
+            items[it.get("referenznummer", "")] = it
     out = list(items.values())
     if not zeitarbeit:
         out = [it for it in out if not AGENCY_RE.search(it.get("firma", ""))]
@@ -1835,6 +1876,10 @@ def fetch_ads(profile: Profile, place: dict, client: ba.BAClient, zeitarbeit: bo
         region = STATES[place["state"]][1]
         out = [it for it in out if ba.ad_location(it)["region"] in (region, "")]
     return out
+
+
+AD_ITEM_KEYS = ("stellenangebotsTitel", "hauptberuf", "alleBerufe", "quereinstiegGeeignet", "entfernung",
+                "datumErsteVeroeffentlichung", "eintrittszeitraum", "arbeitszeitVollzeit", "vertragsdauer")
 
 
 def ads_to_employers(items: list[dict], profile: Profile) -> list[Employer]:
@@ -1859,7 +1904,8 @@ def ads_to_employers(items: list[dict], profile: Profile) -> list[Employer]:
             emp.ads.append({"refnr": refnr, "title": it.get("stellenangebotsTitel", ""),
                             "start": (it.get("eintrittszeitraum") or {}).get("von", ""),
                             "published": it.get("datumErsteVeroeffentlichung", ""),
-                            "url": ba.DETAIL_PAGE.format(refnr=refnr)})
+                            "url": ba.DETAIL_PAGE.format(refnr=refnr), "ort": ba.ad_location(it)["ort"],
+                            "item": {k: it[k] for k in AD_ITEM_KEYS if k in it}})
         out.append(emp)
     return out
 
@@ -1957,12 +2003,22 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
     contact person and an application e-mail."""
     if not emp.ads:
         return
+    if profile.rate_fit:
+        # every ad asks for something else: read them all (up to 8 per company) and rate each one
+        max_ads = 8
+        emp.ads.sort(key=lambda a: a.get("published", ""), reverse=True)
+        for ad in emp.ads[max_ads:]:
+            ad["fit"] = fitmod.assess(ad.get("item") or {"stellenangebotsTitel": ad["title"]}, {},
+                                      profile.kind, ME)
     ad0 = emp.ads[0]
     if emp.evidence != "yes":
         emp.evidence, emp.evidence_source = "yes", ad0["url"]
         emp.evidence_text = f"Stellenanzeige der Arbeitsagentur: {ad0['title']}"
     for ad in emp.ads[:max_ads]:
         d = client.details(ad["refnr"])
+        if profile.rate_fit:
+            ad["fit"] = fitmod.assess(ad.get("item") or {"stellenangebotsTitel": ad["title"]}, d or {},
+                                      profile.kind, ME)
         if not d:
             continue
         if d.get("istArbeitnehmerUeberlassung"):
@@ -2004,13 +2060,147 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
 
 
 # --------------------------------------------------------------------------
+# priority: how well each company and each of its openings fits you
+# --------------------------------------------------------------------------
+
+ME = fitmod.Me()          # set per search from the settings
+RATE_FIT = False          # set per search from the profile
+PROFILE_KIND = "job"
+PRIO_RANK = {"A": 0, "B": 1, "C": 2, "D": 3}
+
+
+def site_job_list(e: Employer) -> list[tuple[str, str]]:
+    out = []
+    for part in e.site_jobs.split(" ;; "):
+        if " | " in part:
+            title, url = part.rsplit(" | ", 1)
+            out.append((title, url))
+    return out
+
+
+def openings(e: Employer, kind: str) -> list[dict]:
+    """All openings of this company, rated: its Arbeitsagentur ads and the jobs on its own website."""
+    out = []
+    ad_titles = {norm_name(a["title"]) for a in e.ads}
+    agency = bool(AGENCY_RE.search(e.name))
+    for a in e.ads:
+        f = dict(a.get("fit") or fitmod.assess(a.get("item") or {"stellenangebotsTitel": a["title"]}, {}, kind, ME))
+        if agency and not f.get("zeitarbeit"):
+            f = dict(f, fit=max(0, f["fit"] - 15), zeitarbeit=True,
+                     minus=f["minus"] + ["Name klingt nach Zeitarbeit/Personalvermittlung: prüfen"])
+            f["level"] = fitmod.level_of(f["fit"], ME.visum and kind == "job")
+        out.append({**f, "title": a["title"], "url": a["url"], "source": "Arbeitsagentur", "ort": a.get("ort", ""),
+                    "start": a.get("start", "")})
+    for title, url in site_job_list(e):
+        if norm_name(title) in ad_titles:
+            continue
+        f = fitmod.assess_title(title, kind, ME)
+        if f["level"] == "A":
+            f["level"] = "B"      # only the title is known: read the page before counting on it
+        out.append({**f, "title": title, "url": url, "source": "Website", "ort": "", "start": ""})
+    out.sort(key=lambda o: (PRIO_RANK[o["level"]], -o["fit"]))
+    return out
+
+
+def prioritize(e: Employer, kind: str) -> dict:
+    """The CSV columns prioritaet, passung, passt, spricht_dagegen, pruefen ..."""
+    ops = openings(e, kind)
+    best = ops[0] if ops else None
+    plus, minus, check = [], [], []
+    if best:
+        prio, score = best["level"], best["fit"]
+        plus, minus, check = list(best["plus"]), list(best["minus"]), list(best["check"])
+        if best["source"] == "Website":
+            plus.insert(0, f"offene Stelle auf der Website: {best['title']}")
+    else:
+        score = ""
+        if "kein Arbeitgeber" in e.type or any("permanently closed" in n for n in e.notes):
+            prio = "D"
+            minus.append("kein Arbeitgeber oder geschlossen")
+        elif e.evidence == "yes":
+            prio = "B"
+            plus.append("Website zeigt: " + ("sucht Elektroniker" if kind == "job" else "bildet aus"))
+        elif e.email or e.contact_form or e.website or e.phone:
+            prio = "C"
+            plus.append(f"{e.type}: Initiativbewerbung")
+        else:
+            prio = "D"
+            minus.append("keine Website, keine E-Mail: nur über Telefon oder Besuch")
+    if e.international.startswith("nein") and ME.visum:
+        prio = "D"
+        minus.append("Website: keine Bewerbungen aus dem Ausland")
+    elif e.international and not any("Ausland" in x for x in plus):
+        plus.append("Website: offen für Bewerber aus dem Ausland")
+    if e.housing and not any("Wohnung" in x for x in plus):
+        plus.append("Website: Hilfe bei der Wohnung")
+    if e.email_dead:
+        check.append("E-Mail-Domain hat keinen Mailserver")
+    req = ""
+    if best:
+        req = " · ".join(x for x in (best.get("beruf"), best.get("arbeitszeit"), best.get("vertrag"),
+                                     best.get("gehalt"), "Quereinstieg möglich" if best.get("quereinstieg") else "",
+                                     "Zeitarbeit" if best.get("zeitarbeit") else "") if x)
+    return {
+        "prioritaet": prio, "passung": str(score),
+        "passt": " · ".join(dict.fromkeys(plus)), "spricht_dagegen": " · ".join(dict.fromkeys(minus)),
+        "pruefen": " · ".join(dict.fromkeys(check)), "fachrichtung": best.get("fachrichtung", "") if best else "",
+        "anforderungen": req,
+        "alle_stellen": " ;; ".join(f"{o['level']} {o['fit']} | {o['title']} | {o['url']} | {o['source']}"
+                                    for o in ops[:15]),
+        "website_stellen": e.site_jobs,
+    }
+
+
+STELLEN_FIELDS = ["prioritaet", "passung", "titel", "firma", "ort", "entfernung_km", "beruf", "fachrichtung",
+                  "passt", "spricht_dagegen", "pruefen", "quereinstieg", "zeitarbeit", "arbeitszeit", "vertrag",
+                  "gehalt", "beginn", "veroeffentlicht", "anzeige", "bewerbung_online", "email", "ansprechpartner",
+                  "telefon", "website", "quelle", "status"]
+
+
+def write_openings(out: Path, emps: list[Employer], kind: str, rows: list[dict]) -> None:
+    """Every single opening as its own row, best fit first: <list>_stellen.csv"""
+    status_of = {(r.get("name"), r.get("address")): r.get("status", "") for r in rows}
+    lines = []
+    for e in emps:
+        for o in openings(e, kind):
+            lines.append({
+                "prioritaet": o["level"], "passung": o["fit"], "titel": o["title"], "firma": e.name,
+                "ort": o.get("ort") or town_of(e.address), "entfernung_km": o.get("entfernung", ""),
+                "beruf": o.get("beruf", ""), "fachrichtung": o.get("fachrichtung", ""),
+                "passt": " · ".join(o["plus"]), "spricht_dagegen": " · ".join(o["minus"]),
+                "pruefen": " · ".join(o["check"]), "quereinstieg": "ja" if o.get("quereinstieg") else "",
+                "zeitarbeit": "ja" if o.get("zeitarbeit") else "", "arbeitszeit": o.get("arbeitszeit", ""),
+                "vertrag": o.get("vertrag", ""), "gehalt": o.get("gehalt", ""), "beginn": o.get("start", ""),
+                "veroeffentlicht": o.get("published", ""), "anzeige": o["url"],
+                "bewerbung_online": o.get("apply_url", ""), "email": e.ad_email or e.email,
+                "ansprechpartner": e.contact, "telefon": e.phone, "website": e.website, "quelle": o["source"],
+                "status": status_of.get((e.name, e.address), ""),
+            })
+    lines.sort(key=lambda r: (PRIO_RANK[r["prioritaet"]], -r["passung"], r["firma"].lower()))
+    side = out.with_name(out.stem + "_stellen.csv")
+    try:
+        with open(side, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.DictWriter(f, fieldnames=STELLEN_FIELDS, delimiter=";")
+            w.writeheader()
+            w.writerows(lines)
+        log(f"wrote {len(lines)} openings, best fit first, to {side.name}")
+    except PermissionError:
+        log(f"WARNING: could not write {side.name} (open in Excel?)")
+
+
+def town_of(address: str) -> str:
+    m = re.search(r"\d{5}\s+(.+)$", address or "")
+    return m.group(1) if m else ""
+
+
+# --------------------------------------------------------------------------
 # resume: remember what was found on each website
 # --------------------------------------------------------------------------
 
 UNREAD_NOTES = ("website not reachable", "website blocks automatic reading")
 CRAWL_FIELDS = ("email", "email_source", "other_emails", "contact", "contact_source", "evidence",
                 "evidence_source", "evidence_text", "international", "international_source",
-                "housing", "housing_source", "contact_form")
+                "housing", "housing_source", "contact_form", "site_jobs")
 
 
 def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskCache, refresh: bool) -> bool:
@@ -2213,7 +2403,15 @@ def main(argv=None) -> int:
                     help="optional Anthropic API key: write 'why this company' sentences")
     ap.add_argument("--claude-model", default=firmensatz.DEFAULT_MODEL, help="model for the sentences")
     ap.add_argument("--satz-max", type=int, default=50, help="at most N companies get sentences per run")
+    ap.add_argument("--deutsch", default="B2", choices=fitmod.LEVELS, help="your German level (for the fit score)")
+    ap.add_argument("--fuehrerschein", default="unbekannt", choices=["ja", "nein", "unbekannt"],
+                    help="driving licence class B")
+    ap.add_argument("--abschluss", default="ausland", choices=["anerkannt", "ausland", "keiner"],
+                    help="your vocational qualification: recognised in Germany, from abroad, none")
+    ap.add_argument("--kein-visum", action="store_true", help="you do not need a visa / work permit")
     args = ap.parse_args(argv)
+    me = fitmod.Me.from_settings({"fit_deutsch": args.deutsch, "fit_fuehrerschein": args.fuehrerschein,
+                                  "fit_abschluss": args.abschluss, "fit_visum": not args.kein_visum})
 
     if args.germany:
         place = {"mode": "germany"}
@@ -2229,7 +2427,7 @@ def main(argv=None) -> int:
                    crawl=not args.no_crawl, workers=args.workers, delimiter=args.delimiter,
                    refresh=args.refresh, max_sites=args.max_sites, use_ads=not args.no_ads,
                    zeitarbeit=args.zeitarbeit, places_key=args.google_key, places_limit=args.google_limit,
-                   satz_key=args.claude_key, satz_model=args.claude_model, satz_max=args.satz_max)
+                   satz_key=args.claude_key, satz_model=args.claude_model, satz_max=args.satz_max, me=me)
     except LookupError as ex:
         log(str(ex))
         return 1
@@ -2241,13 +2439,15 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
                max_sites: int = 0, use_ads: bool = True, zeitarbeit: bool = False,
                places_key: str = "", places_limit: int = 900,
                satz_key: str = "", satz_model: str = "", satz_about: str = "", satz_max: int = 50,
-               applied: set | None = None,
+               applied: set | None = None, me: fitmod.Me | None = None,
                stop: threading.Event | None = None) -> list[dict]:
     """The whole pipeline. Saves `out` while it runs; returns the final rows."""
     global TYPE_RANK, DOMAIN_GENERIC_EXTRA, DOMAIN_PREFIXES, LINK_BOOST, EMAIL_DEPT_RE, EMAIL_SCHOOL_RE, COLLECT_FACTS
+    global ME, RATE_FIT, PROFILE_KIND
     stop = stop or threading.Event()
     COLLECT_FACTS = bool(satz_key) and crawl
     profile = PROFILES[profile_key]
+    ME, RATE_FIT, PROFILE_KIND = me or fitmod.Me(), profile.rate_fit, profile.kind
     TYPE_RANK = profile.type_rank
     DOMAIN_GENERIC_EXTRA = set(profile.domain_generic)
     DOMAIN_PREFIXES = ["pflegedienst", "pflege"] if profile.key == "pflege" else (
@@ -2389,7 +2589,7 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
                 n += 1
                 if n % 100 == 0:
                     save_now()
-            if not zeitarbeit:
+            if not zeitarbeit and not profile.always_agencies:
                 # the ad itself says it is a temp agency or recruiter: not the employer you want
                 agency = {id(e) for e in with_ads if e.type == "Stellenanzeige" and any(
                     n.startswith(("Zeitarbeit", "Personalvermittlung")) for n in e.notes)}
@@ -2405,7 +2605,8 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
         if crawl:
             fetcher = Fetcher(cache, refresh=refresh)
             fetcher.stop = stop
-            prio = lambda e: (not e.ads, e.type not in profile.priority_types, TYPE_RANK.get(e.type, 99))
+            prio = lambda e: (not e.ads, -max([a.get("fit", {}).get("fit", 0) for a in e.ads] or [0]),
+                              e.type not in profile.priority_types, TYPE_RANK.get(e.type, 99))
             missing = sorted([e for e in emps if not e.website], key=prio)
             WebsiteFinder.reverse_budget = 300 if big else 400
             if missing and find_websites:
@@ -2510,6 +2711,10 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
         save_now()   # also when stopped: everything found so far is kept
 
     rows = write_csv(out, emps, delimiter)
+    if RATE_FIT:
+        write_openings(out, emps, profile.kind, rows)
+        by = {k: sum(1 for r in rows if r.get("prioritaet") == k) for k in "ABCD"}
+        log(f"priority: A (sehr passend) {by['A']}, B {by['B']}, C {by['C']}, D (schwierig) {by['D']}")
     n_mail = sum(1 for r in rows if r["email"])
     n_ev = sum(1 for r in rows if r["evidence"] == "yes")
     log(f"wrote {len(rows)} rows to {out} ({n_mail} with email, {n_ev} with evidence)")
