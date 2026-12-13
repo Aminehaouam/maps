@@ -133,7 +133,7 @@ Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
 ## CSV
 
 `name, type, address, website, email, ad_email, contact, evidence, status, status_date,
-my_notes, score, ad_title, ad_url, ad_start, ad_count, prioritaet, passung, passt,
+my_notes, score, ad_title, ad_url, ad_start, ad_count, referenznummer, ba_referenznummer, prioritaet, passung, passt,
 spricht_dagegen, pruefen, fachrichtung, anforderungen, alle_stellen, website_stellen, international, housing,
 match, …sources…, other_emails, osm_email, contact_form, phone, notes, osm_ids, lat, lon`.
 
@@ -174,6 +174,10 @@ for something different.
   * Zeitarbeit: with a work visa usually not allowed (AufenthG § 40)
   * Minijob, contract type, salary
   * the ad's age
+* **Reference numbers**: `referenznummer` is the company's own number for the
+  opening (Kennziffer, Job-ID, Chiffre, found in the ad text or on a single-job
+  page of the website), `ba_referenznummer` is the Arbeitsagentur's number. The
+  app puts the number into the mail subject and has a copy button.
 * Settings → **Mein Profil für die Passung**: German level, driving licence,
   qualification (recognised / from abroad / none), "I need a visa".
 * Results:

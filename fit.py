@@ -120,6 +120,26 @@ NO_FOREIGN_RE = re.compile(r"keine\s+bewerbungen\s+aus\s+dem\s+ausland|aus\s+dem
                            r"(?:gültige|bestehende)\s+arbeitserlaubnis\s+(?:ist\s+)?(?:erforderlich|voraussetzung)",
                            re.I)
 APPLY_URL_RE = re.compile(r"\]\((https?://[^)\s]+)\)|(https?://\S+)")
+# the employer's own number for this opening: to be named in the application
+REF_RE = re.compile(
+    r"(?:kennziffer|kennzahl|kennnummer|kenn-?nr\.?|referenz(?:nummer|-?nr\.?|code)?|ref\.?\s*-?\s*nr\.?|"
+    r"ref(?:erence)?\s*(?:no\.?|number|id|code)|stellen-?(?:id|nummer|nr\.?|kennziffer)|job-?(?:id|nr\.?|nummer|code)|"
+    r"chiffre(?:nummer)?|ausschreibungs-?(?:nummer|nr\.?|kennziffer)|vakanz-?(?:nummer|nr\.?)|requisition\s*(?:id|no\.?)|"
+    r"projekt-?nr\.?|ausschreibung\s+nr\.?)"
+    r"\s*(?:lautet|ist|der\s+stelle)?\s*[:#.]?\s*[\"„“'(]?\s*([A-Za-z0-9][A-Za-z0-9\-_/.]{1,30}[A-Za-z0-9])", re.I)
+
+
+def reference(text: str, chiffre: str = "") -> str:
+    """The employer's reference for this opening (Kennziffer, Job-ID, Chiffre ...), '' if none is named."""
+    ok = lambda r: bool(re.search(r"\d", r)) and not re.fullmatch(r"\d{1,2}|(?:19|20)\d\d", r) and len(r) <= 40
+    chiffre = (chiffre or "").strip()
+    if chiffre and ok(chiffre) and " " not in chiffre:   # companies sometimes type a word into this field
+        return chiffre
+    for m in REF_RE.finditer(text or ""):
+        ref = m.group(1).rstrip(".")
+        if ok(ref):
+            return ref
+    return ""
 
 
 @dataclass
@@ -413,6 +433,7 @@ def assess(item: dict, detail: dict, kind: str, me: Me, today: date | None = Non
         "vertrag": {"UNBEFRISTET": "unbefristet", "BEFRISTET": "befristet"}.get(detail.get("vertragsdauer") or "", ""),
         "published": pub[:10], "entfernung": item.get("entfernung", ""),
         "apply_url": (m.group(1) or m.group(2)).rstrip(".,;") if m else "",
+        "ref": reference(text, detail.get("chiffrenummer") or ""),
     }
 
 

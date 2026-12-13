@@ -102,7 +102,7 @@ MAX_BYTES = 3_000_000
 CSV_FIELDS = [
     "name", "type", "address", "website", "email", "ad_email", "contact", "evidence", "status",
     "status_date", "my_notes", "score",
-    "ad_title", "ad_url", "ad_start", "ad_count",
+    "ad_title", "ad_url", "ad_start", "ad_count", "referenznummer", "ba_referenznummer",
     "prioritaet", "passung", "passt", "spricht_dagegen", "pruefen", "fachrichtung", "anforderungen",
     "alle_stellen", "website_stellen",
     "international", "housing",
@@ -113,7 +113,7 @@ CSV_FIELDS = [
     "website_source", "other_emails", "osm_email", "contact_form", "phone", "notes", "osm_ids", "lat", "lon",
 ]
 USER_FIELDS = ("status", "status_date", "my_notes")   # yours: kept on every run
-RESULT_VERSION = 15   # bump when website extraction changes, so cached results are re-read
+RESULT_VERSION = 16   # bump when website extraction changes, so cached results are re-read
 
 # --------------------------------------------------------------------------
 # small helpers
@@ -1506,6 +1506,9 @@ def add_site_jobs(emp: Employer, text: str, url: str, profile: Profile) -> None:
     excl = re.compile(profile.ba_title_exclude, re.I)
     want_ausb = profile.kind == "ausbildung"
     have = {t.split(" | ")[0].lower() for t in emp.site_jobs.split(" ;; ") if t}
+    # a page about one single opening often names its number (Kennziffer, Job-ID ...)
+    titled = [ln for ln in text.split("\n") if GENDER_RE.search(ln) and rel.search(ln) and len(ln) <= 140]
+    page_ref = fitmod.reference(text) if len({t.strip().lower() for t in titled}) == 1 else ""
     for line in text.split("\n"):
         line = line.strip(" -•*|>")
         if not (8 <= len(line) <= 140) or not GENDER_RE.search(line) or not rel.search(line):
@@ -1517,7 +1520,8 @@ def add_site_jobs(emp: Employer, text: str, url: str, profile: Profile) -> None:
         if title.lower() in have or len(have) >= 8:
             continue
         have.add(title.lower())
-        emp.site_jobs = " ;; ".join(x for x in (emp.site_jobs, f"{title} | {url}") if x)
+        entry = f"{title} | {url}" + (f" | {page_ref}" if page_ref else "")
+        emp.site_jobs = " ;; ".join(x for x in (emp.site_jobs, entry) if x)
 
 
 def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
@@ -1778,6 +1782,7 @@ def employer_to_row(e: Employer) -> dict:
         "status_date": "", "my_notes": "", "score": str(score_employer(e)),
         "ad_title": ad.get("title", ""), "ad_url": ad.get("url", ""), "ad_start": ad.get("start", ""),
         "ad_count": str(len(e.ads)) if e.ads else "",
+        "referenznummer": ad.get("ref", ""), "ba_referenznummer": ad.get("refnr", ""),
         **(prioritize(e, PROFILE_KIND) if RATE_FIT else {}),
         "international": e.international, "housing": e.housing,
         "match": " | ".join(e.match), "website_source": e.website_source, "osm_email": e.osm_email, "contact_form": e.contact_form, "ad_email": e.ad_email,
@@ -2016,6 +2021,8 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
         emp.evidence_text = f"Stellenanzeige der Arbeitsagentur: {ad0['title']}"
     for ad in emp.ads[:max_ads]:
         d = client.details(ad["refnr"])
+        if d:     # the employer's own number for this opening (Kennziffer, Job-ID, Chiffre)
+            ad["ref"] = fitmod.reference(ba.description_text(d), d.get("chiffrenummer") or "")
         if profile.rate_fit:
             ad["fit"] = fitmod.assess(ad.get("item") or {"stellenangebotsTitel": ad["title"]}, d or {},
                                       profile.kind, ME)
@@ -2069,12 +2076,13 @@ PROFILE_KIND = "job"
 PRIO_RANK = {"A": 0, "B": 1, "C": 2, "D": 3}
 
 
-def site_job_list(e: Employer) -> list[tuple[str, str]]:
+def site_job_list(e: Employer) -> list[tuple[str, str, str]]:
+    """(title, url, reference) of the openings on the company's website."""
     out = []
     for part in e.site_jobs.split(" ;; "):
-        if " | " in part:
-            title, url = part.rsplit(" | ", 1)
-            out.append((title, url))
+        bits = part.split(" | ")
+        if len(bits) >= 2:
+            out.append((bits[0], bits[1], bits[2] if len(bits) > 2 else ""))
     return out
 
 
@@ -2090,14 +2098,15 @@ def openings(e: Employer, kind: str) -> list[dict]:
                      minus=f["minus"] + ["Name klingt nach Zeitarbeit/Personalvermittlung: prüfen"])
             f["level"] = fitmod.level_of(f["fit"], ME.visum and kind == "job")
         out.append({**f, "title": a["title"], "url": a["url"], "source": "Arbeitsagentur", "ort": a.get("ort", ""),
-                    "start": a.get("start", "")})
-    for title, url in site_job_list(e):
+                    "start": a.get("start", ""), "ba_ref": a.get("refnr", "")})
+    for title, url, ref in site_job_list(e):
         if norm_name(title) in ad_titles:
             continue
         f = fitmod.assess_title(title, kind, ME)
         if f["level"] == "A":
             f["level"] = "B"      # only the title is known: read the page before counting on it
-        out.append({**f, "title": title, "url": url, "source": "Website", "ort": "", "start": ""})
+        out.append({**f, "title": title, "url": url, "source": "Website", "ort": "", "start": "", "ref": ref,
+                    "ba_ref": ""})
     out.sort(key=lambda o: (PRIO_RANK[o["level"]], -o["fit"]))
     return out
 
@@ -2145,13 +2154,17 @@ def prioritize(e: Employer, kind: str) -> dict:
         "passt": " · ".join(dict.fromkeys(plus)), "spricht_dagegen": " · ".join(dict.fromkeys(minus)),
         "pruefen": " · ".join(dict.fromkeys(check)), "fachrichtung": best.get("fachrichtung", "") if best else "",
         "anforderungen": req,
-        "alle_stellen": " ;; ".join(f"{o['level']} {o['fit']} | {o['title']} | {o['url']} | {o['source']}"
-                                    for o in ops[:15]),
+        **({"ad_title": best["title"], "ad_url": best["url"], "ad_start": best.get("start", "")}
+           if best and best["source"] == "Arbeitsagentur" else {}),
+        "referenznummer": best.get("ref", "") if best else "",
+        "ba_referenznummer": best.get("ba_ref", "") if best else "",
+        "alle_stellen": " ;; ".join(f"{o['level']} {o['fit']} | {o['title']} | {o['url']} | {o['source']} | "
+                                    f"{o.get('ref', '')} | {o.get('ba_ref', '')}" for o in ops[:15]),
         "website_stellen": e.site_jobs,
     }
 
 
-STELLEN_FIELDS = ["prioritaet", "passung", "titel", "firma", "ort", "entfernung_km", "beruf", "fachrichtung",
+STELLEN_FIELDS = ["prioritaet", "passung", "titel", "referenznummer", "ba_referenznummer", "firma", "ort", "entfernung_km", "beruf", "fachrichtung",
                   "passt", "spricht_dagegen", "pruefen", "quereinstieg", "zeitarbeit", "arbeitszeit", "vertrag",
                   "gehalt", "beginn", "veroeffentlicht", "anzeige", "bewerbung_online", "email", "ansprechpartner",
                   "telefon", "website", "quelle", "status"]
@@ -2164,7 +2177,8 @@ def write_openings(out: Path, emps: list[Employer], kind: str, rows: list[dict])
     for e in emps:
         for o in openings(e, kind):
             lines.append({
-                "prioritaet": o["level"], "passung": o["fit"], "titel": o["title"], "firma": e.name,
+                "prioritaet": o["level"], "passung": o["fit"], "titel": o["title"], "referenznummer": o.get("ref", ""),
+                "ba_referenznummer": o.get("ba_ref", ""), "firma": e.name,
                 "ort": o.get("ort") or town_of(e.address), "entfernung_km": o.get("entfernung", ""),
                 "beruf": o.get("beruf", ""), "fachrichtung": o.get("fachrichtung", ""),
                 "passt": " · ".join(o["plus"]), "spricht_dagegen": " · ".join(o["minus"]),

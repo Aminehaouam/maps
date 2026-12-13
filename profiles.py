@@ -511,7 +511,8 @@ PROFILES: dict[str, Profile] = {
         ba_title_exclude=r"duales?\s+studium|bachelor|master\b|studiengang|praktikum|werkstudent|minijob|"
                          r"ingenieur|\bkfz\b|kraftfahrzeug|fahrzeugtechni|zweirad|karosserie|landmaschin|"
                          r"baumaschin|nutzfahrzeug|\blkw\b|verkäufer|vertrieb|kaufm|kauffrau|disponent|"
-                         r"einkäufer|sachbearbeit|auszubildende|ausbildung\s+(?:zum|zur|als)",
+                         r"einkäufer|sachbearbeit|auszubildende|ausbildung\s+(?:zum|zur|als)|verkaufs|\bengineer\b|"
+                         r"\bsales\b|key\s*account|account\s*manager",
         ba_beruf_exclude=r"ingenieur|kraftfahrzeug|kfz|zweirad|land- und baumaschinen|karosserie|feinoptik|"
                          r"informatik|servicetechniker/in - it|kaufm|verkäufer",
         rate_fit=True, always_agencies=True,

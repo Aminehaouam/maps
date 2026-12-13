@@ -575,7 +575,7 @@ function rowMatches(r, f) {
 function visible() {
   const q = $("#q").value.trim().toLowerCase();
   const out = rows.map((r, i) => [r, i]).filter(([r]) => rowMatches(r, filter) &&
-    (!q || `${r.name} ${r.address} ${r.type} ${r.email} ${r.contact} ${r.my_notes} ${r.status} ${r.alle_stellen || ""} ${r.fachrichtung || ""}`.toLowerCase().includes(q)));
+    (!q || `${r.name} ${r.address} ${r.type} ${r.email} ${r.contact} ${r.my_notes} ${r.status} ${r.alle_stellen || ""} ${r.referenznummer || ""} ${r.ba_referenznummer || ""} ${r.fachrichtung || ""}`.toLowerCase().includes(q)));
   const s = $("#sort").value;
   if (s === "name") out.sort((a, b) => a[0].name.localeCompare(b[0].name, "de"));
   else if (s === "town") out.sort((a, b) => town(a[0]).localeCompare(town(b[0]), "de") || a[0].name.localeCompare(b[0].name, "de"));
@@ -623,6 +623,12 @@ function anrede(contact) {
   if (/^(?:(?:Dr|Prof)\.\s*)?[A-ZÄÖÜ][\wäöüß-]+(?:\s+[A-ZÄÖÜ][\wäöüß-]+){1,2}$/.test(n)) return `Guten Tag ${n},`;
   return "Sehr geehrte Damen und Herren,";
 }
+function mailSubject(r) {
+  // the number the company asks for goes into the subject, so HR finds the right opening
+  if (r.referenznummer) return `${P().mail_subject} – Kennziffer ${r.referenznummer}`;
+  if (r.ba_referenznummer) return `${P().mail_subject} – Referenznummer ${r.ba_referenznummer}`;
+  return P().mail_subject;
+}
 function mailText(r) {
   const bei = r.firma_im_satz && /^bei/.test(r.firma_im_satz) ? r.firma_im_satz : `bei ${r.name}`;
   return P().mail_body.replace("{anrede}", anrede(r.contact)).replace("{bei_firma}", bei).replace("{firma}", r.name)
@@ -655,9 +661,9 @@ function fitSection(r) {
       ${r.fachrichtung ? `<span class="since" style="margin-left:8px">${esc(r.fachrichtung)}</span>` : ""}</div>
     ${r.anforderungen ? `<div class="since" style="margin-top:6px">${esc(r.anforderungen)}</div>` : ""}
     ${li(r.passt, "plus")}${li(r.spricht_dagegen, "minus")}${li(r.pruefen, "check")}
-    ${ops.length > 1 ? `<table class="openings">${ops.map(([lv, title, url, src]) => {
+    ${ops.length > 1 ? `<table class="openings">${ops.map(([lv, title, url, src, ref, baRef]) => {
       const [l, n] = lv.split(" ");
-      return `<tr><td><span class="tag prio prio-${esc(l)}">${esc(l)} ${esc(n)}</span></td><td>${link(url, title)}${src === "Website" ? ` <span class="since">(Website)</span>` : ""}</td></tr>`; }).join("")}</table>` : ""}
+      return `<tr><td><span class="tag prio prio-${esc(l)}">${esc(l)} ${esc(n)}</span></td><td>${link(url, title)}${src === "Website" ? ` <span class="since">(Website)</span>` : ""}${ref ? `<div class="since">Kennziffer ${esc(ref)}</div>` : baRef ? `<div class="since">Ref.-Nr. ${esc(baRef)}</div>` : ""}</td></tr>`; }).join("")}</table>` : ""}
     <div class="source">Aus dem Text der Anzeige und deinem Profil (Einstellungen). Bitte die Anzeige selbst lesen, bevor du dich bewirbst.</div>
   </div>`;
 }
@@ -670,7 +676,7 @@ function renderDetail() {
   const notes = (r.notes || "").split(";").map(noteDe).filter(Boolean);
   const other = (r.other_emails || "").split(/\s+/).filter(Boolean);
   const map = `https://www.openstreetmap.org/?mlat=${esc(r.lat)}&mlon=${esc(r.lon)}#map=17/${esc(r.lat)}/${esc(r.lon)}`;
-  const mailto = r.email ? `mailto:${r.email}?subject=${encodeURIComponent(p.mail_subject)}&body=${encodeURIComponent(mailText(r))}` : "";
+  const mailto = r.email ? `mailto:${r.email}?subject=${encodeURIComponent(mailSubject(r))}&body=${encodeURIComponent(mailText(r))}` : "";
   const ds = daysSince(r.status_date);
   d.innerHTML = `
     <h1>${esc(r.name)}</h1>
@@ -685,6 +691,8 @@ function renderDetail() {
       <h2>Aktuelle Stellenanzeige${+r.ad_count > 1 ? `n (${esc(r.ad_count)})` : ""}</h2>
       <div style="font-weight:600">${esc(r.ad_title)}</div>
       ${r.ad_start ? `<div class="since">Beginn ab ${esc(r.ad_start)}</div>` : ""}
+      ${r.referenznummer ? `<div style="margin-top:6px">Kennziffer der Firma: <b>${esc(r.referenznummer)}</b> <button class="btn" data-copy="${esc(r.referenznummer)}" data-what="Kennziffer" style="padding:2px 8px;margin-left:4px">kopieren</button> <span class="since">im Betreff und im Anschreiben angeben</span></div>` : ""}
+      ${r.ba_referenznummer ? `<div class="since" style="margin-top:4px">Referenznummer der Arbeitsagentur: ${esc(r.ba_referenznummer)} <button class="btn" data-copy="${esc(r.ba_referenznummer)}" data-what="Referenznummer" style="padding:2px 8px;margin-left:4px">kopieren</button></div>` : ""}
       <div class="actions"><button class="btn" data-url="${esc(r.ad_url)}">Anzeige öffnen</button></div>
       <div class="source">Quelle: Jobsuche der Bundesagentur für Arbeit. Bewirb dich mit Bezug auf diese Anzeige.</div>
     </div>` : ""}
@@ -750,7 +758,7 @@ function renderDetail() {
 
     ${r.email ? `<div class="section">
       <h2>Mail-Text</h2>
-      <div><b>Betreff:</b> ${esc(p.mail_subject)}</div>
+      <div><b>Betreff:</b> ${esc(mailSubject(r))} <button class="btn" data-copy="${esc(mailSubject(r))}" data-what="Betreff" style="padding:2px 8px;margin-left:4px">kopieren</button></div>
       <pre class="mail">${esc(mailText(r))}</pre>
       <div class="actions"><button class="btn" data-copy="${esc(mailText(r))}" data-what="Text">Text kopieren</button></div>
       <div class="source">„Bewerbung schreiben“ öffnet dein Mailprogramm mit diesem Text. Hänge deine Unterlagen als PDF an${settings.my_name ? "" : " und trag deinen Namen in den Einstellungen ein"}. Danach hier „Beworben“ wählen.</div>
