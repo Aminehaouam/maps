@@ -451,6 +451,10 @@ ELEKTRO_JOB_TERMS = ["Elektroniker", "Elektriker", "Elektroinstallateur", "Elekt
                      "Instandhalter", "Servicetechniker", "Inbetriebnahme", "Gebäudetechnik", "Haustechniker",
                      "Steuerungstechnik", "SPS", "Schaltanlagen", "Photovoltaik", "Aufzug", "Netzmonteur",
                      "Kabelmonteur", "Sicherheitstechnik", "Kältetechnik", "Prüftechniker"]
+# with a Bachelor in Elektrotechnik, engineering jobs are open too (searched only when set in "Mein Profil")
+ELEKTRO_DEGREE_TERMS = ["Elektroingenieur", "Ingenieur Elektrotechnik", "Junior Elektrotechnik",
+                        "Projektingenieur Elektrotechnik", "Inbetriebnahmeingenieur", "Ingenieur Energietechnik",
+                        "Ingenieur Automatisierungstechnik", "Netzplanung", "Schutztechnik"]
 # an ad counts when its title or its Arbeitsagentur Beruf has one of these
 ELEKTRO_RELATED_RE = (r"elektr|mechatroni|automatisier|steuerung|\bsps\b|schaltanlag|schaltschrank|photovoltaik|"
                       r"\bpv\b|solar|aufzug|netzmonteur|kabel|instandhalt|betriebstechni|servicetechni|wartung|"

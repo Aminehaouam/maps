@@ -132,8 +132,8 @@ Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
 
 ## CSV
 
-`name, type, address, website, email, ad_email, contact, evidence, status, status_date,
-my_notes, score, ad_title, ad_url, ad_start, ad_count, referenznummer, ba_referenznummer, prioritaet, passung, passt,
+`name, type, address, website, email, ad_email, contact, anrede, stellenbezeichnung, evidence, status,
+status_date, my_notes, score, ad_title, ad_url, ad_start, ad_count, referenznummer, ba_referenznummer, prioritaet, passung, passt,
 spricht_dagegen, pruefen, fachrichtung, anforderungen, alle_stellen, website_stellen, international, housing,
 match, …sources…, other_emails, osm_email, contact_form, phone, notes, osm_ids, lat, lon`.
 
@@ -179,7 +179,13 @@ for something different.
   page of the website), `ba_referenznummer` is the Arbeitsagentur's number. The
   app puts the number into the mail subject and has a copy button.
 * Settings → **Mein Profil für die Passung**: German level, driving licence,
-  qualification (recognised / from abroad / none), "I need a visa".
+  qualification (Bachelor / recognised / from abroad / none), "I need a visa".
+  With **Bachelor**, the search also covers junior engineer openings in
+  Elektrotechnik/Energietechnik/Automatisierung/TGA (Elektroingenieur,
+  Inbetriebnahmeingenieur, Netzplanung, Schutztechnik …). For those, a required
+  Studium counts as a plus, "Ausbildung required" becomes a note to ask about a
+  ZAB Zeugnisbewertung, and engineer jobs outside the electrical field
+  (Sustainability, Lean, Bau …) are rated low.
 * Results:
   * In the main list, columns `prioritaet, passung, passt, spricht_dagegen,
     pruefen, fachrichtung, anforderungen, alle_stellen, website_stellen`. The
@@ -201,12 +207,27 @@ writes, from those pages only:
 * `firma_offiziell`, `firma_im_satz` ("bei der … GmbH", "beim …"),
   `ansprechpartner`, `email_bewerbung`, `bildet_aus`, `berufe_ausbildung`,
   `fakt_original`, `quelle_url`, `sicherheit`, `satz_status` (ok / überspringen: reason).
+* Elektroniker sections, for the Anschreiben sentence
+  „… da Sie nicht nur hochwertige Technik anbieten, sondern auch {konkreter_aspekt}.“:
+  `konkreter_aspekt` (the end of that clause, verb last, no full stop, e.g.
+  „Schaltanlagen für Stadtwerke in ganz Niedersachsen planen und bauen“),
+  `aspekt_fakt` (the fact, to check) and `aspekt_quelle` (the page). Sources are
+  the website and the company's own Arbeitsagentur ad texts; a fact tied to
+  energy distribution, grids, protection, switchgear, industrial plants or
+  onboarding/training is preferred. Empty when no real fact is found.
+
+Always filled, without a key: `stellenbezeichnung` (the job title for
+„Bewerbung als …“, cleaned of place, salary and slogans) and `anrede`
+(„Sehr geehrte Frau X,“ / „Sehr geehrter Herr X,“ / „Sehr geehrte Damen und
+Herren,“ when no contact person is known). The app shows all three under
+**Für dein Anschreiben** with copy buttons.
 
 Every answer is checked in code: word counts, forbidden phrases and marketing
 words, no run of 6 words copied from the website, no type numbers or norms,
 first person, and an opening different from the previous three companies.
 A failing answer is rewritten once, otherwise the company is skipped with the
-reason. Skipped too: no e-mail, no website or no readable text, and companies
+reason (if only `konkreter_aspekt` fails, the sentences are kept and the aspect
+is left empty). Priority D companies are skipped in the Elektroniker sections. Skipped too: no e-mail, no website or no readable text, and companies
 you already gave a status (same e-mail, domain or name, in any of your lists).
 The columns are in the normal CSV (which the sender reads) and also in
 `<list>_firmensaetze.csv` with exactly these columns. Sentences once written

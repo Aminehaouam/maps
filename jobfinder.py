@@ -100,14 +100,16 @@ MAX_PAGES_PER_SITE = 10
 MAX_BYTES = 3_000_000
 
 CSV_FIELDS = [
-    "name", "type", "address", "website", "email", "ad_email", "contact", "evidence", "status",
+    "name", "type", "address", "website", "email", "ad_email", "contact", "anrede", "stellenbezeichnung",
+    "evidence", "status",
     "status_date", "my_notes", "score",
     "ad_title", "ad_url", "ad_start", "ad_count", "referenznummer", "ba_referenznummer",
     "prioritaet", "passung", "passt", "spricht_dagegen", "pruefen", "fachrichtung", "anforderungen",
     "alle_stellen", "website_stellen",
     "international", "housing",
     "firma_offiziell", "firma_im_satz", "ansprechpartner", "email_bewerbung", "bildet_aus", "berufe_ausbildung",
-    "firmensatz", "firmensatz_kurz", "fakt_original", "quelle_url", "sicherheit", "satz_status",
+    "firmensatz", "firmensatz_kurz", "fakt_original", "quelle_url", "sicherheit",
+    "konkreter_aspekt", "aspekt_fakt", "aspekt_quelle", "satz_status",
     "match", "email_source", "contact_source", "evidence_source", "evidence_text",
     "international_source", "housing_source",
     "website_source", "other_emails", "osm_email", "contact_form", "phone", "notes", "osm_ids", "lat", "lon",
@@ -433,6 +435,7 @@ class Employer:
     osm_email: str = ""
     contact_form: str = ""
     fact_pages: list = field(default_factory=list)   # page texts for "why this company"
+    ad_pages: list = field(default_factory=list)     # the company's own ad texts, also a source for it
     satz: dict = field(default_factory=dict)         # firmensatz columns
     ad_email: str = ""          # what the Arbeitsagentur ad names, even if the website names another
     email_dead: bool = False
@@ -1774,7 +1777,62 @@ def score_employer(e: Employer) -> int:
     return s
 
 
+def anrede_for(contact: str) -> str:
+    """The salutation line of the letter: a named Frau/Herr, else Damen und Herren."""
+    m = re.search(r"\b(Frau|Herrn?)\s+((?:(?:Dr|Prof)\.\s*)*)([^()]+?)\s*(?:\(|$)", contact or "")
+    if not m:
+        return "Sehr geehrte Damen und Herren,"
+    title, grad, name = m.group(1), m.group(2).strip(), m.group(3).strip().split()
+    last = " ".join(([grad] if grad else []) + name[-1:])
+    return f"Sehr geehrte Frau {last}," if title == "Frau" else f"Sehr geehrter Herr {last},"
+
+
+JOB_WORD_RE = re.compile(r"elektr|mechatron|techniker|monteur|installateur|instandhalt|helfer|meister|"
+                         r"fachkraft|mitarbeiter|pflege|koch|service|restaurant|hotel|ausbildung|azubi", re.I)
+
+
+def stellenbezeichnung(title: str, ort: str = "", beruf: str = "") -> str:
+    """The job title for "Bewerbung als …": without place, salary and slogans, with (m/w/d)."""
+    t = re.sub(r"\s+", " ", title or "").strip()
+    if t and beruf and not JOB_WORD_RE.search(t):      # a slogan as title: use the Arbeitsagentur Beruf
+        t = re.sub(r"/in\b|/-in\b", "", beruf.split(" - ")[0]).strip()
+    if not t:
+        return ""
+    t = t.split(" | ")[0]
+    # "Wir suchen Elektroniker", "Verstärkung gesucht: Elektriker", "Jetzt bewerben als …"
+    t = re.sub(r"^(?:wir\s+suchen|gesucht|verstärkung\s+gesucht|jetzt\s+bewerben|werde|starte)\s*"
+               r"(?:(?:dich|sie|euch)\s+)?(?:als\s+|:\s*)?(?:eine?n?\s+)?", "", t, flags=re.I)
+    t = t[:1].upper() + t[1:]
+    t = re.sub(r"\s*(?:ab\s*)?\d+[\d,.\s–-]*(?:€|euro|eur)\b.*$", "", t, flags=re.I)
+    if ort:
+        t = re.sub(rf"\s*(?:[-–,]\s*|\bin\s+){re.escape(ort)}\b.*$", "", t, flags=re.I)
+    t = re.sub(r"\s*[-–]\s*(?:ab sofort|in vollzeit|vollzeit|teilzeit|unbefristet)\b.*$", "", t, flags=re.I)
+    t = t.strip(" -–,")
+    g = GENDER_RE.search(t)
+    if g and len(t[:g.start()].split()) >= 1:
+        t = t[:g.end()]     # what follows "(m/w/d)" is place, focus or slogan
+    if not GENDER_RE.search(t):
+        t += " (m/w/d)"
+    return t
+
+
+DEFAULT_TITLE = {"elektro-job": "Elektroniker (m/w/d)",
+                 "elektro-ausbildung": "Auszubildender zum Elektroniker (m/w/d)",
+                 "pflege": "Auszubildender zum Pflegefachmann (m/w/d)",
+                 "gastro": "Auszubildender zur Fachkraft für Restaurants und Veranstaltungsgastronomie (m/w/d)"}
+PROFILE_KEY = ""
+
+
 def employer_to_row(e: Employer) -> dict:
+    row = _employer_row(e)
+    ad = next((a for a in e.ads if a["title"] == row["ad_title"]), {})
+    row["stellenbezeichnung"] = stellenbezeichnung(row["ad_title"], ad.get("ort", ""),
+                                                   (ad.get("item") or {}).get("hauptberuf", "")) or \
+        DEFAULT_TITLE.get(PROFILE_KEY, "")
+    return row
+
+
+def _employer_row(e: Employer) -> dict:
     ad = e.ads[0] if e.ads else {}
     return {
         "name": e.name, "type": e.type, "address": e.address, "website": e.website,
@@ -1784,6 +1842,7 @@ def employer_to_row(e: Employer) -> dict:
         "ad_count": str(len(e.ads)) if e.ads else "",
         "referenznummer": ad.get("ref", ""), "ba_referenznummer": ad.get("refnr", ""),
         **(prioritize(e, PROFILE_KIND) if RATE_FIT else {}),
+        "anrede": anrede_for(e.satz.get("ansprechpartner") or e.contact),
         "international": e.international, "housing": e.housing,
         "match": " | ".join(e.match), "website_source": e.website_source, "osm_email": e.osm_email, "contact_form": e.contact_form, "ad_email": e.ad_email,
         **{k: e.satz.get(k, "") for k in firmensatz.FIELDS},
@@ -1853,12 +1912,20 @@ AGENCY_RE = re.compile(
 
 def fetch_ads(profile: Profile, place: dict, client: ba.BAClient, zeitarbeit: bool) -> list[dict]:
     title_re = re.compile(profile.ba_title_re, re.I)
-    excl_re = re.compile(profile.ba_title_exclude, re.I)
-    beruf_excl = re.compile(profile.ba_beruf_exclude, re.I) if profile.ba_beruf_exclude else None
+    t_excl, b_excl, terms = profile.ba_title_exclude, profile.ba_beruf_exclude, list(profile.ba_terms)
+    if profile.rate_fit and profile.kind == "job" and ME.abschluss == "bachelor":
+        # your Bachelor in Elektrotechnik opens engineering jobs: search them and keep them
+        from profiles import ELEKTRO_DEGREE_TERMS
+        terms += ELEKTRO_DEGREE_TERMS
+        drop = lambda rx: "|".join(x for x in rx.split("|") if not re.search(r"ingenieur|bachelor|engineer", x))
+        t_excl, b_excl = drop(t_excl), drop(b_excl)
+        title_re = re.compile(profile.ba_title_re + r"|ingenieur|engineer|netzplan|schutztechni", re.I)
+    excl_re = re.compile(t_excl, re.I)
+    beruf_excl = re.compile(b_excl, re.I) if b_excl else None
     zeitarbeit = zeitarbeit or profile.always_agencies
     items: dict[str, dict] = {}
-    for i, term in enumerate(profile.ba_terms):
-        status("ads", "busy", f"sucht „{term}“ ({i + 1} von {len(profile.ba_terms)})")
+    for i, term in enumerate(terms):
+        status("ads", "busy", f"sucht „{term}“ ({i + 1} von {len(terms)})")
         kw = {}
         if place["mode"] == "radius":
             kw = {"wo": place["city"], "umkreis": max(1, int(round(place["radius"])))}
@@ -2035,6 +2102,8 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
         text = ba.description_text(d)
         if not text:
             continue
+        if len(emp.ad_pages) < 2 and not any(pg["url"] == ad["url"] for pg in emp.ad_pages):
+            emp.ad_pages.append({"url": ad["url"], "kind": "stellenanzeige", "text": text[:3500]})
         mails = [m.lower().strip(".") for m in EMAIL_RE.findall(deobfuscate(text))]
         mails = [m for m in mails if not m.endswith(BAD_EMAIL_END)]
         if mails and not emp.ad_email:
@@ -2286,7 +2355,7 @@ def _dom(s: str) -> str:
 
 SATZ_COLUMNS = ["firma_offiziell", "firma_im_satz", "ansprechpartner", "email_bewerbung", "bildet_aus",
                 "berufe_ausbildung", "firmensatz", "firmensatz_kurz", "fakt_original", "quelle_url",
-                "sicherheit", "status"]
+                "sicherheit", "konkreter_aspekt", "aspekt_fakt", "aspekt_quelle", "status"]
 
 
 def write_sentences(emps, profile, out: Path, cache, run_pool, key, model, about, max_n, applied: set) -> None:
@@ -2294,8 +2363,11 @@ def write_sentences(emps, profile, out: Path, cache, run_pool, key, model, about
     # already applied: a status in this list or (from the app) in your other lists, by domain or name
     done = set(applied)
     have_ok = set()          # written in an earlier run: kept as they are, not paid for again
+    want_aspekt = profile.key.startswith("elektro")
     for row in load_existing(out).values():
-        if row.get("satz_status") == "ok" and row.get("website"):
+        # kept only if it already has everything this section needs (older runs had no aspect)
+        if row.get("satz_status") == "ok" and row.get("website") and (
+                not want_aspekt or row.get("konkreter_aspekt") or row.get("aspekt_fakt")):
             have_ok.add(row["website"])
         if (row.get("status") or "").strip():
             for v in (row.get("email", ""), row.get("website", "")):
@@ -2312,16 +2384,19 @@ def write_sentences(emps, profile, out: Path, cache, run_pool, key, model, about
 
     targets = []
     for e in emps:
-        if not e.email or e.email_dead:
+        # an ad can be answered online even without an e-mail address; its text is a source too
+        if (not e.email or e.email_dead) and not e.ads:
             e.satz = {"satz_status": "überspringen: keine E-Mail-Adresse"}
-        elif not e.website:
+        elif not e.website and not e.ad_pages:
             e.satz = {"satz_status": "überspringen: keine Website"}
         elif already(e):
             e.satz = {"satz_status": "überspringen: schon beworben (gleiche Firma oder Domain)"}
-        elif e.website in have_ok:
+        elif e.website and e.website in have_ok:
             e.satz = {}
-        elif not e.fact_pages:
+        elif not e.fact_pages and not e.ad_pages:
             e.satz = {"satz_status": "überspringen: kein lesbarer Text auf der Website (nur Bilder/JavaScript oder nicht erreichbar)"}
+        elif RATE_FIT and prioritize(e, PROFILE_KIND)["prioritaet"] == "D":
+            e.satz = {"satz_status": "überspringen: Priorität D (passt schlecht, siehe Passung)"}
         else:
             targets.append(e)
     targets.sort(key=lambda e: -score_employer(e))
@@ -2331,7 +2406,7 @@ def write_sentences(emps, profile, out: Path, cache, run_pool, key, model, about
     targets = targets[:max_n]
     if not targets:
         return
-    writer = firmensatz.Writer(key, model, about, profile.key, cache, log)
+    writer = firmensatz.Writer(key, model, about, profile.key, cache, log, aspekt=want_aspekt)
     log(f"writing 'why this company' sentences for {len(targets)} companies ({writer.model}) ...")
     status("claude", "busy", f"schreibt Firmensätze für {len(targets)} Betriebe")
     starters = {id(e): firmensatz.STARTERS[i % len(firmensatz.STARTERS)] for i, e in enumerate(targets)}
@@ -2339,7 +2414,7 @@ def write_sentences(emps, profile, out: Path, cache, run_pool, key, model, about
     def one(e, starter=None):
         st = starter or starters[id(e)]
         starters[id(e)] = st
-        e.satz = firmensatz.to_row(writer.write(e, e.fact_pages, st), e)
+        e.satz = firmensatz.to_row(writer.write(e, e.fact_pages + e.ad_pages, st), e)
     for _ in run_pool(one, targets, "Firmensätze schreiben"):
         pass
     # before saving: no company opens like one of the three before it
@@ -2420,8 +2495,8 @@ def main(argv=None) -> int:
     ap.add_argument("--deutsch", default="B2", choices=fitmod.LEVELS, help="your German level (for the fit score)")
     ap.add_argument("--fuehrerschein", default="unbekannt", choices=["ja", "nein", "unbekannt"],
                     help="driving licence class B")
-    ap.add_argument("--abschluss", default="ausland", choices=["anerkannt", "ausland", "keiner"],
-                    help="your vocational qualification: recognised in Germany, from abroad, none")
+    ap.add_argument("--abschluss", default="ausland", choices=list(fitmod.ABSCHLUSS),
+                    help="your qualification: bachelor (Elektrotechnik), recognised Ausbildung, from abroad, none")
     ap.add_argument("--kein-visum", action="store_true", help="you do not need a visa / work permit")
     args = ap.parse_args(argv)
     me = fitmod.Me.from_settings({"fit_deutsch": args.deutsch, "fit_fuehrerschein": args.fuehrerschein,
@@ -2461,7 +2536,8 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
     stop = stop or threading.Event()
     COLLECT_FACTS = bool(satz_key) and crawl
     profile = PROFILES[profile_key]
-    ME, RATE_FIT, PROFILE_KIND = me or fitmod.Me(), profile.rate_fit, profile.kind
+    global PROFILE_KEY
+    ME, RATE_FIT, PROFILE_KIND, PROFILE_KEY = me or fitmod.Me(), profile.rate_fit, profile.kind, profile.key
     TYPE_RANK = profile.type_rank
     DOMAIN_GENERIC_EXTRA = set(profile.domain_generic)
     DOMAIN_PREFIXES = ["pflegedienst", "pflege"] if profile.key == "pflege" else (

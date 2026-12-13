@@ -78,9 +78,14 @@ QUEREIN_RE = re.compile(
     r"umfassende\s+einarbeitung|berufseinsteiger|berufsanfänger", re.I)
 HIGHER_NEED_RE = re.compile(
     r"meisterbrief|meisterprüfung|(?<!haus)(?:elektrotechnik|elektro|industrie)?meister(?:in)?\s*(?:/|oder|bzw)|"
-    r"(?:staatlich\s+geprüfte?r?\s+)?techniker(?:ausbildung|abschluss)|staatlich\s+geprüfte?r?\s+techniker|"
-    r"abgeschlossene\w*\s+studium|studium\s+der\s+elektro|hochschulabschluss|bachelor|diplom-?ingenieur",
+    r"(?:staatlich\s+geprüfte?r?\s+)?techniker(?:ausbildung|abschluss)|staatlich\s+geprüfte?r?\s+techniker",
     re.I)
+STUDIUM_NEED_RE = re.compile(
+    r"abgeschlossene\w*\s+(?:\w+\s+){0,3}studium|studium\s+(?:der|im\s+bereich|in)\s+(?:\w+\s+)?elektro|"
+    r"hochschulabschluss|bachelor|diplom-?ingenieur|ingenieurstudium|studium\s+der\s+(?:ingenieur|technik)", re.I)
+ELEKTRO_FIELD_RE = re.compile(r"elektr|energie|automatis|netz|schutz|gebäudetechn|steuerung|hardware|knx|"
+                              r"inbetrieb|fpga|pcb|leistungs|antrieb|mess|regel|sps|schaltanlag|electric|electronic|power|tga", re.I)
+ENGINEER_TITLE_RE = re.compile(r"ingenieur|engineer|bachelor|elektrotechniker(?!meister)", re.I)
 ANERKENNUNG_RE = re.compile(
     r"anerkennungs(?:partnerschaft|verfahren)|anerkennung\s+(?:ihres|deines|ausländischer|des)|"
     r"ausländische\w*\s+(?:abschlüsse|berufsabschl|qualifikation)|im\s+ausland\s+erworben|"
@@ -142,12 +147,15 @@ def reference(text: str, chiffre: str = "") -> str:
     return ""
 
 
+ABSCHLUSS = ("bachelor", "anerkannt", "ausland", "keiner")
+
+
 @dataclass
 class Me:
     """What the score compares the ad with (from the settings)."""
     deutsch: str = "B2"
     fuehrerschein: str = "unbekannt"     # "ja" | "nein" | "unbekannt"
-    abschluss: str = "ausland"           # "anerkannt" | "ausland" | "keiner"
+    abschluss: str = "ausland"           # "bachelor" | "anerkannt" | "ausland" | "keiner"
     visum: bool = True                   # needs a visa / work permit for Germany
     wanted: tuple = WANTED_DEFAULT
     skills: dict = field(default_factory=lambda: dict(SKILLS_DEFAULT))
@@ -159,7 +167,7 @@ class Me:
         ab = str(st.get("fit_abschluss") or "ausland").lower()
         return cls(deutsch=de if de in LEVELS else "B2",
                    fuehrerschein=fs if fs in ("ja", "nein", "unbekannt") else "unbekannt",
-                   abschluss=ab if ab in ("anerkannt", "ausland", "keiner") else "ausland",
+                   abschluss=ab if ab in ABSCHLUSS else "ausland",
                    visum=bool(st.get("fit_visum", True)))
 
 
@@ -188,6 +196,8 @@ def job_kind(title: str, berufe: str) -> str:
     """core | helper | higher | related | other"""
     t, b = title or "", berufe or ""
     if HIGHER_TITLE_RE.search(t) and not re.search(r"servicetechni|prüftechni", t, re.I):
+        return "higher"
+    if re.search(r"ingenieur|engineer", b, re.I):      # the Arbeitsagentur files it as an engineering job
         return "higher"
     if re.search(r"helfer/in - elektro", b, re.I) or (HELPER_RE.search(t) and re.search(r"elektr", t + b, re.I)):
         return "helper"
@@ -245,9 +255,16 @@ def assess(item: dict, detail: dict, kind: str, me: Me, today: date | None = Non
                 plus.append("Helfer-Stelle: ohne deutschen Abschluss möglich, guter Einstieg")
         elif k == "related":
             plus.append("verwandter Beruf, deine Elektro-Erfahrung hilft")
+        elif k == "higher" and me.abschluss == "bachelor" and ENGINEER_TITLE_RE.search(title) \
+                and not re.search(r"meister|leiter|staatlich", title, re.I) and ELEKTRO_FIELD_RE.search(title):
+            k = "engineer"
+            score += 5
+            plus.append("Ingenieur-Stelle: dein Bachelor Elektrotechnik passt")
+            check.append("frag, ob Berufseinsteiger ohne jahrelange Erfahrung genommen werden")
         elif k == "higher":
             score -= 25
-            minus.append("Stelle für Meister/Techniker/Leitung")
+            minus.append("Stelle für Meister/Techniker/Leitung" + (" oder Ingenieure außerhalb der Elektrotechnik"
+                                                                    if me.abschluss == "bachelor" else "/Ingenieure"))
         else:
             score -= 10
             minus.append("kaum Elektro-Bezug")
@@ -271,6 +288,13 @@ def assess(item: dict, detail: dict, kind: str, me: Me, today: date | None = Non
             score += 8
             plus.append(f"kein deutscher Abschluss nötig: „{need}“")
             need = ""
+        if need and k not in ("helper", "engineer") and me.abschluss == "bachelor":
+            soft = SOFT_ABSCHLUSS_RE.search(need) or re.search(r"studium|hochschul", need, re.I)
+            if not soft:
+                score -= 3
+            check.append("will eine Ausbildung, du hast einen Bachelor Elektrotechnik: im Anschreiben kurz erklären, "
+                         "Zeugnisbewertung der ZAB beilegen")
+            need = ""
         if need and k != "helper" and me.abschluss != "anerkannt":
             soft = SOFT_ABSCHLUSS_RE.search(need)
             if soft or querein or q_snip:
@@ -282,14 +306,22 @@ def assess(item: dict, detail: dict, kind: str, me: Me, today: date | None = Non
             if me.abschluss == "ausland":
                 check.append("dein ausländischer Abschluss: Anerkennung beantragen (anerkennung-in-deutschland.de)")
         higher = _hit(HIGHER_NEED_RE, text)
-        if higher and k != "higher":
+        if higher and k not in ("higher", "engineer"):
             score -= 20
-            minus.append(f"verlangt Meister/Techniker/Studium: „{higher}“")
+            minus.append(f"verlangt Meister/Techniker: „{higher}“")
+        studium = _hit(STUDIUM_NEED_RE, text)
+        if studium:
+            if me.abschluss == "bachelor":
+                score += 8
+                plus.append(f"verlangt ein Studium, dein Bachelor Elektrotechnik passt: „{studium}“")
+            elif k != "higher":
+                score -= 20
+                minus.append(f"verlangt ein Studium: „{studium}“")
         ym = YEARS_RE.search(text)
         if ym:
             years = int(ym.group(1) or ym.group(2) or 3)
             if years >= 3 or "mehrjährig" in ym.group(0).lower():
-                score -= 6
+                score -= 15 if k == "engineer" else 6
                 minus.append(f"will mehrere Jahre Berufserfahrung: „{_hit(YEARS_RE, text, 40)}“")
             elif years >= 1:
                 check.append(f"Berufserfahrung: „{_hit(YEARS_RE, text, 40)}“ (deine Praktika nennen)")
@@ -422,6 +454,8 @@ def assess(item: dict, detail: dict, kind: str, me: Me, today: date | None = Non
     if not text:
         check.append("Anzeigentext nicht gelesen: Anforderungen selbst prüfen")
     score = max(0, min(100, score))
+    if job and k == "other":
+        score = min(score, 50)        # not Elektro work: at most "möglich"
     lvl = level_of(score, blocked)
     m = APPLY_URL_RE.search(text)
     return {

@@ -417,7 +417,7 @@ body.empty .bar { display: none; }
       <div style="display:flex;gap:12px;margin-top:8px;align-items:center;flex-wrap:wrap;font-size:13.5px">
         <label>Deutsch <select id="optDe"><option>A2</option><option>B1</option><option>B2</option><option>C1</option><option>C2</option></select></label>
         <label>Führerschein B <select id="optFs"><option value="ja">ja</option><option value="nein">nein</option><option value="unbekannt">noch nicht eingetragen</option></select></label>
-        <label>Berufsabschluss <select id="optAbs"><option value="ausland">aus dem Ausland, nicht anerkannt</option><option value="anerkannt">in Deutschland anerkannt</option><option value="keiner">keiner</option></select></label>
+        <label>Berufsabschluss <select id="optAbs"><option value="bachelor">Bachelor Elektrotechnik (Ausland)</option><option value="ausland">Ausbildung aus dem Ausland, nicht anerkannt</option><option value="anerkannt">in Deutschland anerkannt</option><option value="keiner">keiner</option></select></label>
         <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="optVisa"> Ich brauche ein Visum</label>
       </div>
     </div>
@@ -652,6 +652,23 @@ function liveView(s) {
     ${recent.length ? `<ol>${recent.map((x) => `<li><span class="n">${esc(x.name)}</span><span class="r ${x.mail || x.ev ? "hit" : ""}">${[x.mail ? "E-Mail gefunden" : "", x.ev ? P().evidence_label : ""].filter(Boolean).join(", ") || "nichts gefunden"}</span></li>`).join("")}</ol>` : ""}
   </div>`;
 }
+const ASPEKT_FRAME = "… da Sie nicht nur hochwertige Technik anbieten, sondern auch ";
+function letterSection(r) {
+  const row = (label, value, what) => `<div style="margin-top:8px"><span class="since">${label}</span><br>
+    <b>${esc(value)}</b> <button class="btn" data-copy="${esc(value)}" data-what="${what}" style="padding:2px 8px;margin-left:4px">kopieren</button></div>`;
+  const quelle = (r.aspekt_quelle || "").split(/\s+/).filter(Boolean).map((u) => link(u)).join(", ");
+  return `<div class="section">
+    <h2>Für dein Anschreiben</h2>
+    ${row("{Stellenbezeichnung}: „Bewerbung als …“", r.stellenbezeichnung, "Stellenbezeichnung")}
+    ${row("Anrede (ersetzt „Sehr geehrter Herr {Ansprechpartner},“)", r.anrede || "Sehr geehrte Damen und Herren,", "Anrede")}
+    ${r.konkreter_aspekt ? `<div style="margin-top:8px"><span class="since">{konkreter_aspekt}</span>
+        <blockquote style="margin-top:4px">${esc(ASPEKT_FRAME)}<b>${esc(r.konkreter_aspekt)}</b>.</blockquote>
+        <div class="actions"><button class="btn" data-copy="${esc(r.konkreter_aspekt)}" data-what="Aspekt">Aspekt kopieren</button></div>
+        ${r.aspekt_fakt ? `<div class="source"><b>Fakt zum Prüfen:</b> ${esc(r.aspekt_fakt)}</div>` : ""}
+        ${quelle ? `<div class="source">Quelle: ${quelle}</div>` : ""}</div>`
+      : `<p class="empty-note" style="margin-top:8px">{konkreter_aspekt}: ${r.satz_status && r.satz_status !== "ok" ? esc(r.satz_status.replace(/^überspringen:\s*/, "Übersprungen: ")) : r.aspekt_fakt ? esc(r.aspekt_fakt) : settings.claude_key_set ? "wird bei der nächsten Suche geschrieben (höchstens so viele Firmen pro Suche wie in den Einstellungen)." : "braucht den Anthropic-Schlüssel in den Einstellungen (Firmensätze mit Claude)."}</p>`}
+  </div>`;
+}
 function fitSection(r) {
   const li = (s, cls) => s ? `<ul class="fitlist ${cls}">${s.split(" · ").map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
   const ops = (r.alle_stellen || "").split(" ;; ").filter(Boolean).map((x) => x.split(" | "));
@@ -738,6 +755,8 @@ function renderDetail() {
       ${r.contact ? `<div>${esc(r.contact)}</div><div class="source">Gefunden auf ${link(r.contact_source)}. Bitte vor der Anrede auf der Seite prüfen.</div>`
                   : `<p class="empty-note">Kein Name gefunden. Anrede: „Sehr geehrte Damen und Herren“. Tipp: Ruf kurz an und frag, an wen die Bewerbung gehen soll. Das wirkt engagiert und der Name in der Anrede macht einen großen Unterschied.</p>`}
     </div>
+
+    ${P().rate_fit && r.stellenbezeichnung ? letterSection(r) : ""}
 
     ${r.satz_status ? `<div class="section">
       <h2>Warum diese Firma</h2>
@@ -1027,7 +1046,7 @@ function fillSettings() {
   $("#optCMax").value = settings.satz_max ?? 50;
   $("#optAbout").value = settings.about_me || "";
   $("#optDe").value = settings.fit_deutsch || "B2"; $("#optFs").value = settings.fit_fuehrerschein || "unbekannt";
-  $("#optAbs").value = settings.fit_abschluss || "ausland"; $("#optVisa").checked = settings.fit_visum !== false;
+  $("#optAbs").value = settings.fit_abschluss || "bachelor"; $("#optVisa").checked = settings.fit_visum !== false;
   $("#gUsage").textContent = settings.google_key_set ? `Diesen Monat ${settings.google_used || 0} von ${settings.google_limit ?? 900} Abfragen genutzt.` : "";
   $("#folder").textContent = settings.folder || ""; $("#folder").title = settings.folder || "";
 }

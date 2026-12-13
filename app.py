@@ -134,7 +134,14 @@ class State:
         self.settings.setdefault("about_me", firmensatz.ABOUT_ME_DEFAULT)
         self.settings.setdefault("fit_deutsch", "B2")
         self.settings.setdefault("fit_fuehrerschein", "unbekannt")
-        self.settings.setdefault("fit_abschluss", "ausland")
+        self.settings.setdefault("fit_abschluss", "bachelor")
+        if not self.settings.get("profile_v2"):
+            # your letter: Bachelor Elektrotechnik (Universität Guelma). Older settings did not know it.
+            if self.settings.get("fit_abschluss") == "ausland":
+                self.settings["fit_abschluss"] = "bachelor"
+            if self.settings.get("about_me", "").strip() == firmensatz.OLD_ABOUT_ME.strip():
+                self.settings["about_me"] = firmensatz.ABOUT_ME_DEFAULT
+            self.settings["profile_v2"] = True
         self.settings.setdefault("fit_visum", True)
         self.current_file = ""
         self._contacted_cache: dict = {}
@@ -477,7 +484,7 @@ class Handler(BaseHTTPRequestHandler):
                 STATE.settings["fit_deutsch"] = b["fit_deutsch"]
             if b.get("fit_fuehrerschein") in ("ja", "nein", "unbekannt"):
                 STATE.settings["fit_fuehrerschein"] = b["fit_fuehrerschein"]
-            if b.get("fit_abschluss") in ("anerkannt", "ausland", "keiner"):
+            if b.get("fit_abschluss") in fitmod.ABSCHLUSS:
                 STATE.settings["fit_abschluss"] = b["fit_abschluss"]
             if "about_me" in b:
                 STATE.settings["about_me"] = str(b["about_me"])[:3000].strip() or firmensatz.ABOUT_ME_DEFAULT

@@ -19,11 +19,11 @@ import threading
 
 import anthropic
 
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 DEFAULT_MODEL = "claude-opus-5-5"
 CACHE_TTL = 60 * 24 * 3600
 
-ABOUT_ME_DEFAULT = (
+OLD_ABOUT_ME = (
     "Amine Haouam, 22 Jahre, aus Algerien, Deutsch B2 (ÖSD).\n"
     "Bewirbt sich um eine Ausbildung als Elektroniker (Automatisierungstechnik, Betriebstechnik, "
     "Energie- und Gebäudetechnik, Geräte und Systeme) und als Pflegefachmann.\n"
@@ -31,12 +31,25 @@ ABOUT_ME_DEFAULT = (
     "(SPS, Sensoren, Elektromotoren), Ausbildungszentrum (Leitungen verlegen, Unterverteilungen verdrahten).\n"
     "Pflege: ehrenamtlich beim Algerischen Roten Halbmond, Betreuung älterer Menschen in einem Altenheim."
 )
+ABOUT_ME_DEFAULT = (
+    "Amine Haouam, 22 Jahre, aus Algerien, Deutsch B2 (ÖSD), lernt für C1.\n"
+    "Bachelor Elektrotechnik, Universität Guelma (in anabin mit H+ gelistet); im Studium Grundkenntnisse in "
+    "Energieverteilung, Netzschutztechnik und industriellen Anlagen.\n"
+    "Bewirbt sich um Stellen als Elektroniker / in der Elektrotechnik, um eine Ausbildung als Elektroniker "
+    "(Automatisierungstechnik, Betriebstechnik, Energie- und Gebäudetechnik, Geräte und Systeme) und als "
+    "Pflegefachmann.\n"
+    "Praktika: Sonelgaz (Schutzrelais, Schaltpläne, Fehlersuche), Cosider (SPS, Sensoren, Elektromotoren), "
+    "Ausbildungszentrum (Leitungen verlegen, Unterverteilungen verdrahten). Noch keine jahrelange Berufserfahrung.\n"
+    "Zeitlich flexibel, auch wechselnde Einsatzorte, Nacht- und Wochenendschichten; ab sofort verfügbar.\n"
+    "Pflege: ehrenamtlich beim Algerischen Roten Halbmond, Betreuung älterer Menschen in einem Altenheim."
+)
 
 BERUF = {
     "pflege": "eine Ausbildung zum Pflegefachmann",
     "elektro-ausbildung": "eine Ausbildung zum Elektroniker (Fachrichtungen Automatisierungstechnik, "
                           "Betriebstechnik, Energie- und Gebäudetechnik, Geräte und Systeme)",
-    "elektro-job": "eine Stelle als Elektroniker",
+    "elektro-job": "eine Stelle als Elektroniker / in der Elektrotechnik (mit Bachelor Elektrotechnik, "
+                   "noch ohne jahrelange Berufserfahrung)",
     "gastro": "eine Ausbildung zur Fachkraft für Restaurants- und Veranstaltungsgastronomie",
 }
 
@@ -61,7 +74,7 @@ FORBIDDEN_RE = re.compile("|".join(FORBIDDEN), re.I)
 
 SYSTEM = """Du hilfst einem jungen Bewerber, Firmen für Initiativbewerbungen auszuwählen und einen kurzen, ehrlichen Satz zu schreiben, warum genau diese Firma.
 
-Du bekommst: den Bewerber (Über mich), das Ziel (Ausbildung oder Stelle), den Firmennamen aus der Karte und die Texte der Seiten, die auf der Website der Firma gelesen wurden (jeweils mit URL und Seitenart). Andere Quellen gibt es nicht. Nutze nur diese Texte.
+Du bekommst: den Bewerber (Über mich), das Ziel (Ausbildung oder Stelle), den Firmennamen aus der Karte und die Texte der Seiten, die auf der Website der Firma gelesen wurden, und – wenn vorhanden – die Stellenanzeige(n) der Firma bei der Arbeitsagentur (Seitenart "stellenanzeige"), jeweils mit URL. Andere Quellen gibt es nicht. Nutze nur diese Texte. In einer Stellenanzeige zählen nur Aussagen über die Firma selbst (was sie macht, Kunden, Projekte, wie sie neue Mitarbeiter einarbeitet), nicht die allgemeinen Benefits jeder Firma (Obstkorb, Sommerfest, Corporate Benefits). Bei einer Zeitarbeitsfirma oder Personalvermittlung zählt nur, was über den eigentlichen Einsatzbetrieb gesagt wird.
 
 SCHRITT 1 – WO SUCHEN (in dieser Reihenfolge): Startseite; "Über uns"/"Unternehmen"/"Geschichte"; "Leistungen"/"Produkte"/"Branchen"; "Karriere"/"Ausbildung"/"Jobs"/"Azubis"; "Referenzen"/"Projekte"/"Aktuelles". Für Pflege auch: "Unser Haus", "Pflegekonzept", "Wohnbereiche", "Leitbild".
 
@@ -87,6 +100,17 @@ BEISPIELE (gut):
 - Pflege: "Auf Ihrer Website habe ich gelesen, dass Sie einen eigenen Wohnbereich für Menschen mit Demenz haben. Ich möchte lernen, wie man diese Menschen mit Ruhe und Geduld begleitet." kurz "Ihr Wohnbereich für Menschen mit Demenz interessiert mich sehr."
 - Ausbildungsfakt: "Ich habe gelesen, dass Sie schon seit vielen Jahren Azubis ausbilden und die meisten danach übernehmen. Das ist mir wichtig, weil ich langfristig bleiben möchte."
 SCHLECHT (nie so): "Bei Ihnen spricht mich besonders an, dass Sie elektrische Anlagen betreuen." (allgemein) · "Als innovatives und führendes Unternehmen bieten Sie …" (Werbung) · "Ihre Expertise im Bereich der industriellen Prozessautomatisierung nach IEC 61131 …" (zu technisch) · "Ihr Unternehmen beeindruckt mich sehr." (leeres Lob)
+
+SCHRITT 3b – KONKRETER ASPEKT (nur wenn in der Aufgabe verlangt, sonst leer lassen):
+Der Bewerber hat ein festes Anschreiben mit diesem Satz:
+"Deshalb möchte ich mein Wissen nun praktisch in Ihrem Unternehmen einsetzen, da Sie nicht nur hochwertige Technik anbieten, sondern auch {konkreter_aspekt}."
+Schreib den Teil {konkreter_aspekt}: das Ende dieses Nebensatzes. "Sie" (die Firma) ist das Subjekt, das Verb steht am Ende, kein Punkt. 5–18 Wörter.
+- Ein konkreter, prüfbarer Fakt aus den Texten, etwas anderes als "hochwertige Technik". Am besten etwas, das zum Bewerber passt: Energieverteilung, Netze, Schutztechnik, Schaltanlagen, Umspannwerke, Industrieanlagen, Steuerungen, Elektroinstallation; oder wie die Firma neue Mitarbeiter einarbeitet und weiterbildet (eigene Akademie, Paten, Schulungen) oder Bewerber aus dem Ausland unterstützt – wenn das dort steht.
+- Gute Beispiele: "Schaltanlagen für Stadtwerke und Netzbetreiber in ganz Niedersachsen bauen und warten" · "neue Mitarbeiter in einer eigenen Akademie Schritt für Schritt einarbeiten" · "die Elektroinstallation großer Wohnprojekte vom Rohbau bis zur Übergabe übernehmen" · "Photovoltaikanlagen mit Speicher für Landwirtschaftsbetriebe planen und anschließen" · "die Steuerungen Ihrer Verpackungsmaschinen selbst programmieren und in Betrieb nehmen"
+- Schlecht: "innovative Lösungen anbieten" (Werbung) · "ein tolles Team haben" (leer) · "elektrische Anlagen betreuen" (gilt für jede Firma) · "hochwertige Produkte herstellen" (wiederholt den Satz) · "in der Energietechnik tätig sind" (zu allgemein, aber "das Mittelspannungsnetz der Region betreiben" ist gut).
+- Keine Werbewörter, kein Lob, keine Normen oder Typennummern, nicht von der Website abschreiben.
+- aspekt_fakt: der Fakt in Stichworten zum Prüfen, mit der Seite (URL) in aspekt_quelle.
+Wenn die Texte keinen solchen Fakt hergeben: konkreter_aspekt leer lassen (firmensatz kann es trotzdem geben).
 
 SCHRITT 4 – WEITERE DATEN:
 - firma_offiziell: offizieller Name wie auf der Website (Impressum).
@@ -115,15 +139,23 @@ SCHEMA = {
         "fakt_original": {"type": "string"},
         "quelle_url": {"type": "array", "items": {"type": "string"}},
         "sicherheit": {"type": "string", "enum": ["hoch", "mittel", "niedrig"]},
+        "konkreter_aspekt": {"type": "string"},
+        "aspekt_fakt": {"type": "string"},
+        "aspekt_quelle": {"type": "string"},
     },
     "required": ["ueberspringen", "grund", "firma_offiziell", "firma_im_satz", "ansprechpartner", "bildet_aus",
-                 "berufe_ausbildung", "firmensatz", "firmensatz_kurz", "fakt_original", "quelle_url", "sicherheit"],
+                 "berufe_ausbildung", "firmensatz", "firmensatz_kurz", "fakt_original", "quelle_url", "sicherheit",
+                 "konkreter_aspekt", "aspekt_fakt", "aspekt_quelle"],
     "additionalProperties": False,
 }
 
 FIELDS = ["firma_offiziell", "firma_im_satz", "ansprechpartner", "email_bewerbung", "bildet_aus",
           "berufe_ausbildung", "firmensatz", "firmensatz_kurz", "fakt_original", "quelle_url", "sicherheit",
-          "satz_status"]
+          "konkreter_aspekt", "aspekt_fakt", "aspekt_quelle", "satz_status"]
+
+# the sentence of your Anschreiben that {konkreter_aspekt} completes
+ASPEKT_FRAME = ("Deshalb möchte ich mein Wissen nun praktisch in Ihrem Unternehmen einsetzen, da Sie nicht nur "
+                "hochwertige Technik anbieten, sondern auch {konkreter_aspekt}.")
 
 
 # --------------------------------------------------------------------------
@@ -163,11 +195,36 @@ def starter_of(s: str) -> str:
     return " ".join(s.split()[:3])
 
 
+def check_aspekt(a: str, source: str) -> list[str]:
+    """{konkreter_aspekt} must finish the sentence ASPEKT_FRAME: object first, verb last, no full stop."""
+    a = (a or "").strip()
+    if not a:
+        return []
+    errs = []
+    w = words(a)
+    if not 4 <= len(w) <= 20:
+        errs.append(f"konkreter_aspekt hat {len(w)} Wörter, erlaubt sind 4–20")
+    if re.search(r"[.!?;:]\s*$", a) or len(sentences(a)) > 1:
+        errs.append("konkreter_aspekt ist das Ende eines Nebensatzes: kein Punkt, kein zweiter Satz")
+    if re.match(r"(?i)(sie|dass|da|auch|sondern|nicht nur|weil)\b", a):
+        errs.append("konkreter_aspekt beginnt direkt mit dem Inhalt, nicht mit „Sie“, „dass“ oder „auch“")
+    if w and not re.fullmatch(r"[a-zäöüß]+(?:en|ern|eln)|sind|tun", w[-1]):
+        errs.append("konkreter_aspekt muss mit dem Verb in der Sie-Form enden (z. B. „… bauen“, „… anbieten“, "
+                    "„… einarbeiten“), weil er den Satz „da Sie … sondern auch …“ beendet")
+    m = FORBIDDEN_RE.search(a.replace("nicht nur", "")) or re.search(r"hochwertig|toll|super|großartig", a, re.I)
+    if m:
+        errs.append(f'konkreter_aspekt enthält das verbotene Wort "{m.group(0)}"')
+    c = copied(a, source)
+    if c:
+        errs.append(f'konkreter_aspekt ist abgeschrieben ("{c}"): eigene Wörter benutzen')
+    return errs
+
+
 def check(r: dict, starter: str, source: str) -> list[str]:
     """Rule violations of one answer (empty list = fine)."""
     if r.get("ueberspringen"):
         return []
-    errs = []
+    errs = check_aspekt(r.get("konkreter_aspekt", ""), source)
     fs, fk = r.get("firmensatz", "").strip(), r.get("firmensatz_kurz", "").strip()
     if not fs or not fk:
         return ["firmensatz und firmensatz_kurz dürfen nicht leer sein (oder ueberspringen=true)"]
@@ -201,11 +258,13 @@ def check(r: dict, starter: str, source: str) -> list[str]:
 # --------------------------------------------------------------------------
 
 class Writer:
-    def __init__(self, key: str, model: str, about_me: str, profile_key: str, cache, log=print):
+    def __init__(self, key: str, model: str, about_me: str, profile_key: str, cache, log=print,
+                 aspekt: bool = False):
         self.client = anthropic.Anthropic(api_key=key, max_retries=3, timeout=180)
         self.model = model or DEFAULT_MODEL
         self.about = (about_me or ABOUT_ME_DEFAULT).strip()
         self.profile_key = profile_key
+        self.aspekt = aspekt
         self.cache, self.log = cache, log
         self.lock = threading.Lock()
         self.calls = 0
@@ -214,7 +273,7 @@ class Writer:
         self.use_fallbacks = True   # a declined request is answered by a fallback model
 
     def cache_key(self, website: str, pages: list[dict]) -> str:
-        h = hashlib.sha256(json.dumps([PROMPT_VERSION, self.model, self.profile_key, self.about, website,
+        h = hashlib.sha256(json.dumps([PROMPT_VERSION, self.model, self.profile_key, self.about, self.aspekt, website,
                                        [p["text"] for p in pages]], ensure_ascii=False).encode()).hexdigest()
         return h[:40]
 
@@ -279,7 +338,11 @@ class Writer:
                 f"FIRMA (Name aus der Karte): {emp.name}\nAdresse: {emp.address}\nWebsite: {emp.website}\n"
                 f"Ansprechperson laut JobFinder (kann fehlen): {emp.contact}\n\n"
                 f"VORGEGEBENER SATZANFANG für Satz 1 von firmensatz: \"{starter} …\" "
-                f"(passe den Rest grammatisch an)\n\nSEITEN DER WEBSITE:\n{doc}")
+                f"(passe den Rest grammatisch an)\n\n"
+                + (f"KONKRETER ASPEKT: ja, schreib konkreter_aspekt für diesen Satz:\n„{ASPEKT_FRAME}“\n\n"
+                   if self.aspekt else "KONKRETER ASPEKT: nein, lass konkreter_aspekt, aspekt_fakt und "
+                                       "aspekt_quelle leer.\n\n")
+                + f"SEITEN DER WEBSITE UND STELLENANZEIGEN:\n{doc}")
         messages = [{"role": "user", "content": task}]
         r, content, err = self._ask(messages)
         if r is None:
@@ -293,6 +356,11 @@ class Writer:
             if r2 is not None:
                 r = r2
                 errs = check(r, starter, source)
+        if errs and all(e.startswith("konkreter_aspekt") for e in errs):
+            # the sentences are fine, only the aspect is not: keep them, leave the aspect out
+            r = dict(r, konkreter_aspekt="", aspekt_fakt=r.get("aspekt_fakt", ""),
+                     aspekt_grund="Aspekt erfüllt die Regeln nicht: " + "; ".join(errs[:2]))
+            errs = []
         if errs:
             r = dict(r, ueberspringen=True, grund="Satz erfüllt die Regeln nicht: " + "; ".join(errs[:2]))
         self.cache.put("firmensatz", key, r)
@@ -318,5 +386,8 @@ def to_row(r: dict, emp) -> dict:
         "fakt_original": r.get("fakt_original", ""),
         "quelle_url": " ".join(r.get("quelle_url") or []),
         "sicherheit": r.get("sicherheit", ""),
+        "konkreter_aspekt": r.get("konkreter_aspekt", "").strip().rstrip("."),
+        "aspekt_fakt": r.get("aspekt_fakt", "") or r.get("aspekt_grund", ""),
+        "aspekt_quelle": r.get("aspekt_quelle", ""),
         "satz_status": f"überspringen: {r.get('grund') or 'kein konkreter Fakt'}" if skip else "ok",
     }
