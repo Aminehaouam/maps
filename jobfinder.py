@@ -1473,6 +1473,19 @@ def from_ad(source: str) -> bool:
     return source.startswith("https://www.arbeitsagentur.de/")
 
 
+def ad_mail_better(emp: Employer, site_email: str, site_score: int | None = None) -> bool:
+    """True if the e-mail from the ad (bewerbung@…) suits an application better than the
+    website's (info@…): then the ad's address stays and the website's goes to other_emails."""
+    if not emp.email or not from_ad(emp.email_source) or emp.email == site_email:
+        return False
+    site_dom = registered_domain(urllib.parse.urlparse(emp.website).netloc)
+    sur, town = surname_of(emp.contact), town_slug(emp)
+    ad_s = score_email(emp.email, site_dom, "karriere", True, town, sur)
+    if site_score is None:
+        site_score = score_email(site_email, site_dom, "karriere", False, town, sur)
+    return ad_s > site_score
+
+
 def set_email(emp: Employer, email: str, source: str, others=()) -> None:
     """Set the e-mail. An address from the ad that the website replaces is
     kept in other_emails, and a note says the ad names another one."""
@@ -1713,7 +1726,7 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
         # a small Betrieb's only address may be t-online/gmx or a person's: lower rank, never dropped
         usable = score > -30 or (not JUNK_LOCAL_RE.search(b_local)
                                  and (b_dom.lower() in FREEMAIL or registered_domain(b_dom) == site_dom))
-        if usable and (not emp.email or from_ad(emp.email_source)):
+        if usable and (not emp.email or from_ad(emp.email_source)) and not ad_mail_better(emp, best, score):
             set_email(emp, best, src, [e for e, _, _ in ranked[1:6]])
         else:
             emp.other_emails = " ".join(dict.fromkeys(e for e, _, _ in ranked[1:6] if e != emp.email))
@@ -2452,11 +2465,11 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
         cache.put("result", key, {"found": found, "notes": emp.notes[n0:]})
         return False
     found = hit["found"]
-    if found.get("email") and (not emp.email or from_ad(emp.email_source)):
+    if found.get("email") and (not emp.email or from_ad(emp.email_source)) and not ad_mail_better(emp, found["email"]):
         set_email(emp, found["email"], found.get("email_source", emp.website), found.get("other_emails", "").split())
-    elif found.get("other_emails"):
-        emp.other_emails = " ".join(dict.fromkeys(e for e in (emp.other_emails + " " + found["other_emails"]).split()
-                                                  if e != emp.email))
+    elif found.get("other_emails") or found.get("email"):
+        pool = emp.other_emails + " " + found.get("email", "") + " " + found.get("other_emails", "")
+        emp.other_emails = " ".join(dict.fromkeys(e for e in pool.split() if e != emp.email))
     if found.get("contact") and (not emp.contact or from_ad(emp.contact_source)):
         set_contact(emp, found["contact"], found.get("contact_source", emp.website))
     if found.get("fact_pages"):
