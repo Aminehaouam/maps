@@ -632,7 +632,7 @@ function mailSubject(r) {
 }
 function mailText(r) {
   const bei = r.firma_im_satz && /^bei/.test(r.firma_im_satz) ? r.firma_im_satz : `bei ${r.name}`;
-  return P().mail_body.replace("{anrede}", anrede(r.contact)).replace("{bei_firma}", bei).replace("{firma}", r.name)
+  return P().mail_body.replace("{anrede}", r.anrede || anrede(r.contact)).replace("{bei_firma}", bei).replace("{firma}", r.name)
     .replace(" {firmensatz_kurz}", r.firmensatz_kurz ? " " + r.firmensatz_kurz : "")
     .replace("{name}", settings.my_name || "[Dein Name]");
 }

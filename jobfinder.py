@@ -54,6 +54,7 @@ from bs4 import BeautifulSoup
 
 import arbeitsagentur as ba
 import firmensatz
+import firstnames
 import fit as fitmod
 import places
 from profiles import (HOUSING_RE, PROFILES, international_flag, STATES, Profile, find_evidence,
@@ -1058,6 +1059,22 @@ def page_kind(url: str, link_text: str = "") -> str:
     return "start"
 
 
+# the feminine form of a role word states that the person is a woman (the masculine form is used for everyone)
+FEMININE_ROLE_RE = re.compile(r"(?:erin|entin|orin|eurin|ärztin|beauftragte)$", re.I)
+
+
+def starts_with_first_name(person: str) -> bool:
+    """A contact named without Herr/Frau counts only if it starts with a real first name."""
+    words = [w for w in re.split(r"[ ]+", person) if w and not re.fullmatch(r"(?:Dr|Prof|med)\.?", w)]
+    return len(words) >= 2 and firstnames.is_first_name(words[0])
+
+
+def valid_contact(contact: str) -> bool:
+    """A contact saved by an earlier version: kept only if it passes today's name rules."""
+    name = (contact or "").split(" (")[0].strip()
+    return bool(re.match(r"(?:Frau|Herrn?)\s", name)) or starts_with_first_name(name)
+
+
 def find_contacts(text: str) -> list[tuple[int, bool, str]]:
     """Return (role priority, near application words, 'Name (Rolle)') candidates."""
     results = []
@@ -1065,14 +1082,14 @@ def find_contacts(text: str) -> list[tuple[int, bool, str]]:
         for m in re.finditer(pat, text, re.I):
             after = text[m.end():m.end() + 160]
             before = text[max(0, m.start() - 100):m.start()]
-            person = None
+            person, titled = None, True
             pm = PERSON_RE.search(after)
             if pm and pm.start() < 120:
                 person = f"{pm.group(1).replace('Herrn', 'Herr')} {pm.group(2)}"
             else:
                 nm = PLAIN_NAME_RE.match(after)
                 if nm:
-                    person = nm.group(1)
+                    person, titled = nm.group(1), False
                 else:
                     pb = list(PERSON_RE.finditer(before))
                     if pb and len(before) - pb[-1].end() < 40:
@@ -1082,8 +1099,12 @@ def find_contacts(text: str) -> list[tuple[int, bool, str]]:
                         # or "Max Müller, Inhaber" / "Max Müller | Küchenchef"
                         nb = NAME_BEFORE_RE.search(before)
                         if nb:
-                            person = nb.group(1)
+                            person, titled = nb.group(1), False
             person = clean_person(person) if person else person
+            if person and not titled and not starts_with_first_name(person):
+                person = None     # "Alle Beiträge", "Hohe Stückzahlen": page text, not a person
+            if person and not titled and FEMININE_ROLE_RE.search(m.group(0)):
+                person = "Frau " + person     # "Ansprechpartnerin", "Personalreferentin": the page says so
             if person and plausible_name(person):
                 near = bool(APPLY_NEAR_RE.search(text[max(0, m.start() - 250):m.end() + 250]))
                 results.append((ROLE_PRIORITY[role], near, f"{person} ({role})"))
@@ -1827,13 +1848,18 @@ def score_employer(e: Employer) -> int:
 
 
 def anrede_for(contact: str) -> str:
-    """The salutation line of the letter: a named Frau/Herr, else Damen und Herren."""
+    """The salutation line: "Sehr geehrte Frau X," / "Sehr geehrter Herr X," when the page says
+    Frau/Herr (or uses a feminine role word), "Guten Tag Vorname Nachname," for a named person
+    whose title is not known (no guessing from the first name), else "Sehr geehrte Damen und Herren,"."""
     m = re.search(r"\b(Frau|Herrn?)\s+((?:(?:Dr|Prof)\.\s*)*)([^()]+?)\s*(?:\(|$)", contact or "")
-    if not m:
-        return "Sehr geehrte Damen und Herren,"
-    title, grad, name = m.group(1), m.group(2).strip(), m.group(3).strip().split()
-    last = " ".join(([grad] if grad else []) + name[-1:])
-    return f"Sehr geehrte Frau {last}," if title == "Frau" else f"Sehr geehrter Herr {last},"
+    if m:
+        title, grad, name = m.group(1), m.group(2).strip(), m.group(3).strip().split()
+        last = " ".join(([grad] if grad else []) + name[-1:])
+        return f"Sehr geehrte Frau {last}," if title == "Frau" else f"Sehr geehrter Herr {last},"
+    name = (contact or "").split(" (")[0].strip()
+    if name and starts_with_first_name(name) and plausible_name(name):
+        return f"Guten Tag {name},"
+    return "Sehr geehrte Damen und Herren,"
 
 
 JOB_WORD_RE = re.compile(r"elektr|mechatron|techniker|monteur|installateur|instandhalt|helfer|meister|"
@@ -1860,10 +1886,41 @@ def stellenbezeichnung(title: str, ort: str = "", beruf: str = "") -> str:
     t = t.strip(" -–,")
     g = GENDER_RE.search(t)
     if g and len(t[:g.start()].split()) >= 1:
-        t = t[:g.end()]     # what follows "(m/w/d)" is place, focus or slogan
+        head, marker, tail = t[:g.start()].strip(" -–,"), g.group(0), t[g.end():]
+        tail = title_focus(tail, ort)
+        # "Monteur (m/w/d) Mess- und Zählertechnik" -> "Monteur Mess- und Zählertechnik (m/w/d)"
+        t = f"{head} {tail} {marker}" if tail else f"{head} {marker}"
     if not GENDER_RE.search(t):
         t += " (m/w/d)"
-    return t
+    return re.sub(r"\s+", " ", t).strip()
+
+
+FOCUS_STOP_RE = re.compile(
+    r"\s*(?:[|]|\bin\s+(?:voll|teil)zeit|\bvollzeit|\bteilzeit|\bunbefristet|\bab\s+sofort|\bbefristet|"
+    r"\bmit\s+(?:firmen|dienst)wagen|\bbis\s+zu\b|\bremote\b|\bhomeoffice|\bquereinst|\bgesucht|!|"
+    r"\btop\b|\bgehalt|\bfirmenwagen|\bdienstwagen|\bprämie|\bbonus|\battraktiv|\bsuper\b|[+€]|\bschicht|"
+    r"\bmontage(?:tätigkeit)?\s+deutschlandweit|\bjetzt\b|"
+    r"\bmit\s+reisebereitschaft|\breisebereit|\bgute[rsn]?\s+(?:einarbeitung|verdienst|bezahlung)|\s[-–]\s|"
+    r"(?:\b(?:im|in der|in|am|aus|der)\s+)?"
+    r"\(?\b(?:raum|region|großraum|standort|bei|für unseren?|im auftrag|deutschlandweit|bundesweit|"
+    r"nahe|nähe|umgebung|landkreis|kreis|stadt)\b|\bin\s+[A-ZÄÖÜ]|\bam\s+[A-ZÄÖÜ]|\d{5}).*$", re.I)
+
+
+def title_focus(tail: str, ort: str = "") -> str:
+    """What follows (m/w/d) in an ad title, if it is the job's focus ("für Gaswarntechnik",
+    "Schwerpunkt Elektro"), without place, working time and slogans; '' otherwise."""
+    if re.match(r"\s*,", tail or ""):         # "(m/w/d), Stuttgart": a place, not a focus
+        return ""
+    tail = re.sub(r"^[\s\-–:,]+", "", tail or "")
+    tail = FOCUS_STOP_RE.sub("", tail)
+    tail = re.sub(r"(?:\s+\b(?:im|in|am|an|bei|für|mit|und|oder|der|die|das|zum|zur|als))+\s*$", "", tail,
+                  flags=re.I)
+    if ort:
+        tail = re.sub(rf"\s*[-–,]?\s*{re.escape(ort)}\b.*$", "", tail, flags=re.I)
+    tail = tail.strip(" -–,:;/")
+    if not tail or len(tail.split()) > 8 or not re.search(r"[a-zäöü]", tail):
+        return ""
+    return tail
 
 
 DEFAULT_TITLE = {"elektro-job": "Elektroniker (m/w/d)",
@@ -2232,6 +2289,13 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
             emp.ad_pages.append({"url": ad["url"], "kind": "stellenanzeige", "text": text[:3500]})
         mails = [m.lower().strip(".") for m in EMAIL_RE.findall(deobfuscate(text))]
         mails = [m for m in mails if not m.endswith(BAD_EMAIL_END)]
+        ba_mails = [m for m in mails if registered_domain(m.split("@")[1]) == "arbeitsagentur.de"]
+        if ba_mails:      # e.g. zav@arbeitsagentur.de: the agency's service, not the company's address
+            note = (f"Anzeige: Bewerbung über die Arbeitsagentur/ZAV möglich ({ba_mails[0]}); "
+                    "die ZAV hilft auch Bewerbern aus dem Ausland")
+            if note not in emp.notes:
+                emp.notes.append(note)
+            mails = [m for m in mails if m not in ba_mails]
         if mails and not emp.ad_email:
             sur = surname_of(emp.contact)
             emp.ad_email = max(mails, key=lambda m: score_email(m, registered_domain(m.split("@")[1]), "karriere",
@@ -2329,9 +2393,10 @@ def prioritize(e: Employer, kind: str) -> dict:
         elif e.email or e.contact_form or e.website or e.phone:
             prio = "C"
             plus.append(f"{e.type}: Initiativbewerbung")
-        else:
-            prio = "D"
-            minus.append("keine Website, keine E-Mail: nur über Telefon oder Besuch")
+        else:       # still a company that may hire: kept, only the way to apply is harder
+            prio = "C"
+            minus.append("keine Website, keine E-Mail, kein Telefon gefunden: Bewerbung per Post an die Adresse "
+                         "oder persönlich vorbeigehen")
     if e.international.startswith("nein") and ME.visum:
         prio = "D"
         minus.append("Website: keine Bewerbungen aus dem Ausland")
@@ -2493,7 +2558,7 @@ def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskC
     elif found.get("other_emails") or found.get("email"):
         pool = emp.other_emails + " " + found.get("email", "") + " " + found.get("other_emails", "")
         emp.other_emails = " ".join(dict.fromkeys(e for e in pool.split() if e != emp.email))
-    if found.get("contact") and (not emp.contact or from_ad(emp.contact_source)):
+    if found.get("contact") and (not emp.contact or from_ad(emp.contact_source)) and valid_contact(found["contact"]):
         set_contact(emp, found["contact"], found.get("contact_source", emp.website))
     if found.get("fact_pages"):
         emp.fact_pages = found["fact_pages"]

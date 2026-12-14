@@ -127,7 +127,13 @@ Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
      is shown.
    * **contact**: a person named next to a role (Ausbildungsleitung, Personal,
      Betriebsleitung, Geschäftsführung …), also in team layouts with the name
-     above the role.
+     above the role. Without Herr/Frau a name counts only if it starts with a
+     real first name, so page text like "Alle Beiträge" is never a contact. A
+     feminine role word („Ansprechpartnerin“, „Personalreferentin“) adds "Frau".
+   * An Arbeitsagentur address in an ad (zav@arbeitsagentur.de) is never the
+     company's e-mail; it becomes a note (the ZAV also helps applicants from
+     abroad). An application address from the ad (bewerbung@) is kept over a
+     general one from the website (info@).
    * Sites that refuse automated reading (HTTP 403/405/429 …) are marked
      "blocks automatic reading": open them yourself; they are tried again on
      the next run. If the internet drops while a site is read, that site is
@@ -203,7 +209,8 @@ for something different.
     sender reads it too. `beste_stelle = ja` marks one opening per company:
     send only those rows, or a company gets several mails.
   * Companies without any opening get C (write an initiative application),
-    or B when their website says they hire or train.
+    or B when their website says they hire or train. A company with only an
+    address (no website, e-mail or phone) stays C, with a note to apply by post.
 
 ## Firmensätze: "why this company" (optional)
 
@@ -243,9 +250,12 @@ writes, from those pages only:
   Companies over the limit get `satz_status` "später: nächste Suche …".
 
 Always filled, without a key: `stellenbezeichnung` (the job title for
-„Bewerbung als …“, cleaned of place, salary and slogans) and `anrede`
-(„Sehr geehrte Frau X,“ / „Sehr geehrter Herr X,“ / „Sehr geehrte Damen und
-Herren,“ when no contact person is known). The app shows all three under
+„Bewerbung als …“, cleaned of place, salary and slogans; a focus after (m/w/d)
+is kept: „Monteur (m/w/d) Mess- und Zählertechnik“ → „Monteur Mess- und
+Zählertechnik (m/w/d)“) and `anrede` („Sehr geehrte Frau X,“ / „Sehr geehrter
+Herr X,“ when the page says Frau/Herr, „Guten Tag Vorname Nachname,“ for a named
+person whose title is not known — never guessed from the first name — and
+„Sehr geehrte Damen und Herren,“ when no contact person is known). The app shows all three under
 **Für dein Anschreiben** with copy buttons.
 
 Every answer is checked in code: word counts, forbidden phrases and marketing
