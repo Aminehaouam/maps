@@ -292,7 +292,7 @@ def assess(item: dict, detail: dict, kind: str, me: Me, today: date | None = Non
             soft = SOFT_ABSCHLUSS_RE.search(need) or re.search(r"studium|hochschul", need, re.I)
             if not soft:
                 score -= 3
-            check.append("will eine Ausbildung, du hast einen Bachelor Elektrotechnik: im Anschreiben kurz erklären, "
+            check.append("verlangt eine abgeschlossene Berufsausbildung, du hast einen Bachelor Elektrotechnik: im Anschreiben kurz erklären, "
                          "Zeugnisbewertung der ZAB beilegen")
             need = ""
         if need and k != "helper" and me.abschluss != "anerkannt":
