@@ -436,28 +436,51 @@ LOCAL_FIELDS = [
     (r"elektroinstallation|elektroinstallationen", "Elektroinstallationen", "ausführen", 1),
     (r"prüfung (?:elektrischer|ortsveränderlicher)|e-check|anlagenprüfung", "elektrische Anlagen", "prüfen", 1),
 ]
+# customers are named only with a field they belong to: rail customers with rail work, utilities with grid work
+RAIL_OBJ = {"Bahnstromanlagen", "Oberleitungsanlagen", "Stromschienenanlagen", "Weichenheizanlagen"}
+GRID_OBJ = {"Umspannwerke", "Schaltanlagen", "Mittel- und Hochspannungsanlagen", "Trafostationen", "Schutztechnik",
+            "Energieverteilungen", "Stromnetze"}
 LOCAL_CUSTOMERS = [
-    (r"deutsche[nrs]? bahn|\bdb (?:netz|station|energie|infrago)|\bdb ag\b", "die Deutsche Bahn"),
-    (r"\bbvg\b", "die BVG"), (r"s-bahn", "die S-Bahn"), (r"\büstra\b", "die Üstra"),
-    (r"stadtwerke", "Stadtwerke"), (r"netzbetreiber", "Netzbetreiber"),
+    (r"deutsche[nrs]? bahn|\bdb (?:netz|station|energie|infrago)|\bdb ag\b", "die Deutsche Bahn", RAIL_OBJ),
+    (r"\bbvg\b", "die BVG", RAIL_OBJ), (r"s-bahn", "die S-Bahn", RAIL_OBJ), (r"\büstra\b", "die Üstra", RAIL_OBJ),
+    (r"stadtwerke", "Stadtwerke", GRID_OBJ), (r"netzbetreiber", "Netzbetreiber", GRID_OBJ),
 ]
+# where a job ad stops describing the company and starts describing the job
+AD_JOB_PART_RE = re.compile(r"\b(?:ihre|deine|eure|die)\s+aufgaben|aufgaben\s*:|aufgabengebiet|tätigkeiten\s*:|"
+                            r"das\s+erwartet|was\s+(?:sie|dich)\s+erwartet|ihr\s+profil|dein\s+profil|"
+                            r"wir\s+erwarten|anforderungen|was\s+(?:sie|du)\s+mitbring|wir\s+bieten|"
+                            r"unser\s+angebot|deine\s+benefits|ihre\s+vorteile|stellenbeschreibung", re.I)
+AD_AGENCY_RE = re.compile(r"für\s+unseren?\s+(?:kunden|mandanten|partner)|unser(?:en?)?\s+(?:kunde|mandant)\b|"
+                          r"im\s+auftrag\s+unser|personalvermittlung|arbeitnehmerüberlassung|zeitarbeit", re.I)
+
+
+def company_part(page: dict) -> str:
+    """The text of a page that is about the company: for a job ad only what comes
+    before the job's tasks and requirements, and nothing if it is an agency's ad."""
+    t = page.get("text", "")
+    if page.get("kind") != "stellenanzeige":
+        return t
+    if AD_AGENCY_RE.search(t):
+        return ""
+    m = AD_JOB_PART_RE.search(t)
+    return t[:m.start()] if m else t[:600]
 NATIONWIDE_RE = re.compile(r"deutschlandweit|bundesweit|in ganz deutschland", re.I)
 
 
 def local_aspekt(pages: list[dict]) -> dict:
     """{konkreter_aspekt}, aspekt_fakt, aspekt_quelle from the pages alone (no Claude); {} if none.
-    A field counts only if the company's pages name it at least twice (an ad: once)."""
+    Only what the texts say about the company counts (for a job ad: its company part),
+    and a field must be named at least twice (grid and energy work) or three times (anything else)."""
+    texts = [(p.get("url", ""), company_part(p)) for p in pages]
     hits = []
     for pat, obj, verb, weight in LOCAL_FIELDS:
         n, best_url, best_n = 0, "", 0
-        for p in pages:
-            k = len(re.findall(pat, p.get("text", ""), re.I))
-            if p.get("kind") == "stellenanzeige":
-                k = min(k, 1) * 2     # an ad repeats its job title; it counts once, but it is about this job
+        for url, t in texts:
+            k = len(re.findall(pat, t, re.I))
             n += k
             if k > best_n:
-                best_url, best_n = p.get("url", ""), k
-        if n >= 2:
+                best_url, best_n = url, k
+        if n >= (2 if weight == 3 and obj != "Industrieanlagen" else 3):   # side fields need more proof
             hits.append((n * weight + (2 if weight == 3 else 0), n, obj, verb, best_url, pat, weight))
     if not hits:
         return {}
@@ -466,12 +489,11 @@ def local_aspekt(pages: list[dict]) -> dict:
     if first[2] == "Anlagen":
         return {}
     second = next((h for h in hits[1:2] if h[0] >= first[0] / 3), None)
-    allt = " ".join(p.get("text", "") for p in pages)
-    cust = []
-    if first[6] == 3:       # customers only where they fit the field (grid, rail, energy)
-        for pat, label in LOCAL_CUSTOMERS:
-            if len(re.findall(pat, allt, re.I)) >= 1 and label not in cust:
-                cust.append(label)
+    if second is not None and " und " in first[3]:
+        second = None              # "… programmieren und in Betrieb nehmen" already has its "und"
+    allt = " ".join(t for _, t in texts)
+    cust = [label for pat, label, fits in LOCAL_CUSTOMERS if first[2] in fits and re.search(pat, allt, re.I)]
+    cust = list(dict.fromkeys(cust))
     lead = ("für " + " und ".join(cust[:2]) + " ") if cust else ("deutschlandweit " if NATIONWIDE_RE.search(allt) else "")
     if second is None:
         body = f"{first[2]} {first[3]}"
@@ -482,7 +504,7 @@ def local_aspekt(pages: list[dict]) -> dict:
     else:
         body = f"{first[2]} {first[3]} und {second[2]} {second[3]}"
     aspekt = (lead + body).strip()
-    if len(words(aspekt)) > 16:
+    if len(words(aspekt)) > 14:
         aspekt = (lead + f"{first[2]} {first[3]}").strip()
     fakt = "automatisch aus den Texten (ohne Claude): " + ", ".join(
         f"{'Inbetriebnahme' if h[2] == 'Anlagen' else h[2]} {h[1]}×" for h in hits[:4])

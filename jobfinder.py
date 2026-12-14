@@ -1223,6 +1223,7 @@ def _norm_text(t: str) -> str:
 class WebsiteFinder:
     def __init__(self, cache: DiskCache, fetcher: Fetcher, refresh: bool = False):
         self.cache, self.fetcher, self.refresh = cache, fetcher, refresh
+        self.dns = MailCheck(cache)     # guessed domains: check they exist before asking them
         self.s = requests.Session()
         self.s.headers["User-Agent"] = USER_AGENT
         self.wd_lock = threading.Lock()
@@ -1375,6 +1376,8 @@ class WebsiteFinder:
         for dom in domain_candidates(emp.name, t.get("addr:city", "")):
             key = f"{dom}|{emp.osm_ids[0]}"
             hit = None if self.refresh else self.cache.get("sitecheck3", key, HTTP_CACHE_TTL * 2)
+            if hit is None and self.dns.exists(dom) is False:
+                continue          # the guessed domain does not exist
             if hit is None:
                 gen = NET.outages
                 why = ""
@@ -1424,6 +1427,26 @@ class MailCheck:
             if d.get("Status") == 0:
                 return [a for a in d.get("Answer", []) if a.get("type") in (15, 1, 5)]
         return None                          # could not ask: no judgement
+
+    def exists(self, domain: str) -> bool | None:
+        """Does the domain (or www.domain) have an address at all? None = could not ask.
+        Guessed domains that do not exist are skipped this way in milliseconds instead
+        of waiting for a connection error on each of them."""
+        domain = domain.lower().strip(".")
+        hit = self.cache.get("dns-a", domain, 30 * 24 * 3600)
+        if hit is not None:
+            return hit["ok"]
+        a = self._query(domain, "A")
+        if a is None:
+            return None
+        ok = bool(a)
+        if not ok:
+            w = self._query("www." + domain, "A")
+            if w is None:
+                return None
+            ok = bool(w)
+        self.cache.put("dns-a", domain, {"ok": ok})
+        return ok
 
     def accepts_mail(self, domain: str) -> bool | None:
         domain = domain.lower().strip(".")
@@ -2501,6 +2524,18 @@ SATZ_COLUMNS = ["firma_offiziell", "firma_im_satz", "ansprechpartner", "email_be
                 "sicherheit", "konkreter_aspekt", "aspekt_fakt", "aspekt_quelle", "status"]
 
 
+def quick_aspect(e) -> None:
+    """Elektroniker sections: {konkreter_aspekt} as soon as the company's texts are read, so
+    it is in the list while the search still runs (Claude may replace it at the end)."""
+    if not PROFILE_KEY.startswith("elektro") or (e.satz.get("konkreter_aspekt") or "").strip():
+        return
+    if any(n.startswith(("Zeitarbeit", "Personalvermittlung")) for n in e.notes) or AGENCY_RE.search(e.name):
+        return
+    r = firmensatz.local_aspekt(e.fact_pages + e.ad_pages)
+    if r:
+        e.satz = {**e.satz, **r}
+
+
 def local_aspects(emps) -> None:
     """{konkreter_aspekt} written by the app itself from the website and ad texts, wherever
     Claude did not write one (no key, over the limit, or Claude found nothing)."""
@@ -2710,7 +2745,7 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
                stop: threading.Event | None = None) -> list[dict]:
     """The whole pipeline. Saves `out` while it runs; returns the final rows."""
     global TYPE_RANK, DOMAIN_GENERIC_EXTRA, DOMAIN_PREFIXES, LINK_BOOST, EMAIL_DEPT_RE, EMAIL_SCHOOL_RE, COLLECT_FACTS
-    global ME, RATE_FIT, PROFILE_KIND
+    global ME, RATE_FIT, PROFILE_KIND, PROFILE_KEY
     stop = stop or threading.Event()
     COLLECT_FACTS = (bool(satz_key) or profile_key.startswith("elektro")) and crawl   # elektro: {konkreter_aspekt}
     profile = PROFILES[profile_key]
@@ -2852,8 +2887,9 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
             limit = 3000 if big else len(with_ads)
             log(f"reading {min(limit, len(with_ads))} ads of {len(with_ads)} employers ...")
             n = 0
-            for _ in run_pool(lambda e: apply_ad_details(e, ba_client, profile), with_ads[:limit],
+            for e in run_pool(lambda e: apply_ad_details(e, ba_client, profile), with_ads[:limit],
                               "Stellenanzeigen lesen"):
+                quick_aspect(e)
                 n += 1
                 if n % 100 == 0:
                     save_now()
@@ -2932,6 +2968,9 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
             status("web", "busy", f"liest {len(todo)} Websites")
             for e in run_pool(lambda emp: crawl_with_alts(emp, fetcher, profile, cache, refresh), todo,
                               "Websites lesen"):
+                if e.fact_pages and (e.satz.get("aspekt_fakt") or "").startswith("automatisch aus den Texten"):
+                    e.satz = {}       # now with the website's pages, not only the ad
+                quick_aspect(e)
                 n += 1
                 bad += any(x.startswith(UNREAD_NOTES) for x in e.notes)
                 if n >= 8 and bad == n:

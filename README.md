@@ -107,7 +107,8 @@ Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
    does not load, the next website the ads name is tried. Missing ones are
    looked up (operator website, Wikidata, the
    domain of the employer's own e-mail in OSM or its ad, or a `.de` domain that
-   shows the employer's postcode + street or phone; entries mapped without an
+   shows the employer's postcode + street or phone (guessed domains are first
+   checked in DNS, so ones that do not exist cost no time); entries mapped without an
    address get postcode and street from their map position first). Optional:
    **Google Places** with your own API key (see below). Then the employer's own
    site is read, up to 10 pages (start, Ausbildung, Karriere, Jobs, Impressum,
@@ -226,14 +227,18 @@ writes, from those pages only:
   onboarding/training is preferred. Technical terms and customer names may be
   taken over; whole phrases may not.
 * Without a key, beyond the per-search limit, or where Claude finds nothing,
-  the app writes `konkreter_aspekt` itself from the same texts. It looks for the
-  electrical fields a company's pages name at least twice (Bahnstrom,
+  the app writes `konkreter_aspekt` itself from the same texts, as soon as a
+  company's ad or website has been read (so it is in the list while the search
+  runs). It looks for the electrical fields a company's pages name at least twice
+  for grid and energy work, three times for anything else (Bahnstrom,
   Schaltanlagen, Umspannwerke, Photovoltaik, Steuerungen …), each with a fitting
   verb, plus named customers (Deutsche Bahn, BVG, Stadtwerke …) or
   "deutschlandweit", e.g. „für die Deutsche Bahn und die BVG Bahnstromanlagen
   errichten“. `aspekt_fakt` then starts with "automatisch aus den Texten" and
-  lists what was counted. Temp agencies get none, because their pages describe
-  the agency, not the company you would work for.
+  lists what was counted. From a job ad only the part about the company counts,
+  not the tasks of the job. Customers are named only with a fitting field (rail
+  customers with rail work, Stadtwerke with grid work). Temp agencies get none,
+  because their pages describe the agency, not the company you would work for.
 * Claude writes for the best-fitting companies first (priority A, then B …).
   Companies over the limit get `satz_status` "später: nächste Suche …".
 
