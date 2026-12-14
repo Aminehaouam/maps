@@ -176,7 +176,7 @@ class State:
         try:
             for p in sorted(self.folder().glob("*.csv"), key=lambda p: -p.stat().st_mtime):
                 key = profile_of(p)
-                if key:
+                if key and not p.stem.endswith(("_stellen", "_firmensaetze")):   # side lists, not result lists
                     out.append({"path": str(p), "profile": key,
                                 "name": p.stem[len(PROFILES[key].file_prefix) + 1:], "mtime": p.stat().st_mtime})
         except OSError:
@@ -697,6 +697,11 @@ def selftest(report: str) -> int:
                           {"stellenangebotsBeschreibung": "Fehlersuche an SPS. Gute Deutschkenntnisse (B2)."},
                           "job", fitmod.Me())
         ok &= f["level"] in "AB" and f["fit"] > 50
+        la = firmensatz.local_aspekt([{"url": "https://x.de/", "kind": "Startseite", "text":
+                                       "Wir errichten Bahnstromanlagen für die BVG. Bahnstrom ist unser Kern."}])
+        ok &= la.get("konkreter_aspekt") == "für die BVG Bahnstromanlagen errichten"
+        ok &= pf.name_fits_domain("Kone GmbH", "kone.com") and not pf.name_fits_domain("Unruh Personal GmbH",
+                                                                                     "elbmonteure-service.de")
         lines.append(f"profiles: {ok}")
         r = requests.get("https://rest.arbeitsagentur.de/jobboerse/jobsuche-service/pc/v6/jobs",
                          params={"was": "Elektroniker", "angebotsart": 4, "size": 1},

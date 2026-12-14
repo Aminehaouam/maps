@@ -99,7 +99,7 @@ class BAClient:
     def details(self, refnr: str) -> dict:
         """Full ad (cached for 14 days). Empty dict if it cannot be loaded."""
         if not self.refresh:
-            hit = self.cache.get("ba-detail3", refnr, 14 * 24 * 3600)
+            hit = self.cache.get("ba-detail4", refnr, 14 * 24 * 3600)
             if hit is not None:
                 return hit
         code = base64.b64encode(refnr.encode()).decode()
@@ -110,11 +110,12 @@ class BAClient:
                                       "quereinstiegGeeignet", "hauptberuf", "alternativBeruf1", "alternativBeruf2",
                                       "arbeitszeitVollzeit", "vertragsdauer", "gehaltsspanneVon",
                                       "gehaltsspanneBis", "artDerVerguetung", "istGeringfuegigeBeschaeftigung",
-                                      "datumErsteVeroeffentlichung", "allianzpartnerUrl", "chiffrenummer",
+                                      "datumErsteVeroeffentlichung", "allianzpartnerUrl", "allianzpartnerName",
+                                      "externeURL", "chiffrenummer",
                                       "referenznummer")
                 if k in d}
         if d:
-            self.cache.put("ba-detail3", refnr, keep)
+            self.cache.put("ba-detail4", refnr, keep)
         return keep
 
 

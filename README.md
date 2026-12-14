@@ -100,7 +100,12 @@ Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
    their own row. Ad texts are read for e-mail, contact, temp-agency flag.
 4. **Duplicates** removed (same or similar name nearby, same website, same
    address); only nearby places are compared, so it scales to all of Germany.
-5. **Websites**: missing ones are looked up (operator website, Wikidata, the
+5. **Websites**: first from the Arbeitsagentur ad itself (a link in the ad
+   text, the ad's company link or application link, or the domain of the ad's
+   e-mail; only if the domain carries the company's name or matches the ad's
+   e-mail, never a job board, applicant system or benefit site). If a website
+   does not load, the next website the ads name is tried. Missing ones are
+   looked up (operator website, Wikidata, the
    domain of the employer's own e-mail in OSM or its ad, or a `.de` domain that
    shows the employer's postcode + street or phone; entries mapped without an
    address get postcode and street from their map position first). Optional:
@@ -192,6 +197,10 @@ for something different.
     list is sorted A → D.
   * `<list>_stellen.csv` has **one row per opening**, best fit first, with
     salary, contract, the online application link, e-mail and contact person.
+    It uses the main list's column names (`name`, `email`, `contact`, `anrede`,
+    `ad_title`, `ad_url`, `status` …) plus the company's letter columns, so a
+    sender reads it too. `beste_stelle = ja` marks one opening per company:
+    send only those rows, or a company gets several mails.
   * Companies without any opening get C (write an initiative application),
     or B when their website says they hire or train.
 
@@ -214,7 +223,19 @@ writes, from those pages only:
   `aspekt_fakt` (the fact, to check) and `aspekt_quelle` (the page). Sources are
   the website and the company's own Arbeitsagentur ad texts; a fact tied to
   energy distribution, grids, protection, switchgear, industrial plants or
-  onboarding/training is preferred. Empty when no real fact is found.
+  onboarding/training is preferred. Technical terms and customer names may be
+  taken over; whole phrases may not.
+* Without a key, beyond the per-search limit, or where Claude finds nothing,
+  the app writes `konkreter_aspekt` itself from the same texts. It looks for the
+  electrical fields a company's pages name at least twice (Bahnstrom,
+  Schaltanlagen, Umspannwerke, Photovoltaik, Steuerungen …), each with a fitting
+  verb, plus named customers (Deutsche Bahn, BVG, Stadtwerke …) or
+  "deutschlandweit", e.g. „für die Deutsche Bahn und die BVG Bahnstromanlagen
+  errichten“. `aspekt_fakt` then starts with "automatisch aus den Texten" and
+  lists what was counted. Temp agencies get none, because their pages describe
+  the agency, not the company you would work for.
+* Claude writes for the best-fitting companies first (priority A, then B …).
+  Companies over the limit get `satz_status` "später: nächste Suche …".
 
 Always filled, without a key: `stellenbezeichnung` (the job title for
 „Bewerbung als …“, cleaned of place, salary and slogans) and `anrede`

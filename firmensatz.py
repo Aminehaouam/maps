@@ -19,7 +19,7 @@ import threading
 
 import anthropic
 
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 DEFAULT_MODEL = "claude-opus-5-5"
 CACHE_TTL = 60 * 24 * 3600
 
@@ -110,7 +110,9 @@ Schreib den Teil {konkreter_aspekt}: das Ende dieses Nebensatzes. "Sie" (die Fir
 - Schlecht: "innovative Lösungen anbieten" (Werbung) · "ein tolles Team haben" (leer) · "elektrische Anlagen betreuen" (gilt für jede Firma) · "hochwertige Produkte herstellen" (wiederholt den Satz) · "in der Energietechnik tätig sind" (zu allgemein, aber "das Mittelspannungsnetz der Region betreiben" ist gut).
 - Keine Werbewörter, kein Lob, keine Normen oder Typennummern, nicht von der Website abschreiben.
 - aspekt_fakt: der Fakt in Stichworten zum Prüfen, mit der Seite (URL) in aspekt_quelle.
-Wenn die Texte keinen solchen Fakt hergeben: konkreter_aspekt leer lassen (firmensatz kann es trotzdem geben).
+- Fachbegriffe und Kundennamen von der Website darfst du übernehmen (z. B. "Bahnstromanlagen", "Weichenheizanlagen", "BVG"), nur keine ganzen Sätze abschreiben.
+- Fast jede Firmenseite sagt, was die Firma macht, für wen (Kunden, Projekte, Region) und womit. Daraus wird der Aspekt, z. B. bei einem Bahntechnik-Betrieb: "für die BVG und die Deutsche Bahn Bahnstromanlagen und Weichenheizanlagen errichten".
+Nur wenn die Texte gar nichts Konkretes über die Arbeit der Firma sagen: konkreter_aspekt leer lassen (firmensatz kann es trotzdem geben).
 
 SCHRITT 4 – WEITERE DATEN:
 - firma_offiziell: offizieller Name wie auf der Website (Impressum).
@@ -214,7 +216,7 @@ def check_aspekt(a: str, source: str) -> list[str]:
     m = FORBIDDEN_RE.search(a.replace("nicht nur", "")) or re.search(r"hochwertig|toll|super|großartig", a, re.I)
     if m:
         errs.append(f'konkreter_aspekt enthält das verbotene Wort "{m.group(0)}"')
-    c = copied(a, source)
+    c = copied(a, source, 9)     # technical terms may be taken over; whole copied phrases not
     if c:
         errs.append(f'konkreter_aspekt ist abgeschrieben ("{c}"): eigene Wörter benutzen')
     return errs
@@ -391,3 +393,99 @@ def to_row(r: dict, emp) -> dict:
         "aspekt_quelle": r.get("aspekt_quelle", ""),
         "satz_status": f"überspringen: {r.get('grund') or 'kein konkreter Fakt'}" if skip else "ok",
     }
+
+
+# --------------------------------------------------------------------------
+# {konkreter_aspekt} without Claude: built from what the company's own pages
+# say it does (a fixed list of electrical fields, each with a verb), plus
+# named customers and "deutschlandweit" when the pages say so
+# --------------------------------------------------------------------------
+
+# (pattern, object, verb, weight: fields close to the applicant's degree count more)
+LOCAL_FIELDS = [
+    (r"bahnstrom|fahrstrom", "Bahnstromanlagen", "errichten", 3),
+    (r"oberleitung|fahrleitung", "Oberleitungsanlagen", "bauen", 3),
+    (r"stromschiene", "Stromschienenanlagen", "errichten", 3),
+    (r"weichenheiz", "Weichenheizanlagen", "bauen", 2),
+    (r"umspannwerk|umspannanlage", "Umspannwerke", "errichten", 3),
+    (r"schaltanlage", "Schaltanlagen", "bauen", 3),
+    (r"mittelspannung|hochspannung", "Mittel- und Hochspannungsanlagen", "bauen", 3),
+    (r"trafostation|transformatorenstation|ortsnetzstation|netzstation", "Trafostationen", "errichten", 3),
+    (r"netzschutz|schutztechnik|selektivschutz|schutzprüfung", "Schutztechnik", "prüfen und in Betrieb nehmen", 3),
+    (r"energieverteilung|niederspannungsverteil|hauptverteil|unterverteil", "Energieverteilungen", "bauen", 3),
+    (r"freileitung|kabelnetz|netzbau|leitungsbau|stromnetz|verteilnetz", "Stromnetze", "bauen und warten", 3),
+    (r"kabeltiefbau|kabelverleg|kabelmontage|kabelzug", "Kabeltrassen", "verlegen", 1),
+    (r"industrieanlage|anlagenbau|industrieelektr|produktionsanlage", "Industrieanlagen", "elektrisch ausrüsten", 3),
+    (r"schaltschr|steuerungsbau", "Schaltschränke", "bauen", 2),
+    (r"\bsps\b|steuerungstechnik|automatisierungstechnik|prozessautomation", "Steuerungen für Anlagen",
+     "programmieren und in Betrieb nehmen", 2),
+    (r"inbetriebnahme", "Anlagen", "in Betrieb nehmen", 1),
+    (r"photovoltaik|pv-anlage|solaranlage|solarpark", "Photovoltaikanlagen", "installieren", 2),
+    (r"batteriespeicher|stromspeicher|energiespeicher", "Stromspeicher", "anschließen", 2),
+    (r"ladeinfrastruktur|ladesäule|ladestation|wallbox|e-mobilität|elektromobilität",
+     "Ladeinfrastruktur für Elektroautos", "aufbauen", 2),
+    (r"windenergie|windkraft|windpark", "Windenergieanlagen", "warten", 2),
+    (r"blitzschutz|erdungsanlage", "Blitzschutz- und Erdungsanlagen", "bauen", 1),
+    (r"beleuchtung|lichttechnik|lichtanlage", "Beleuchtungsanlagen", "planen und bauen", 1),
+    (r"gebäudeautomation|gebäudeleittechnik|\bknx\b|smart home", "Gebäudeautomation", "einrichten", 1),
+    (r"brandmelde|sicherheitstechnik|einbruchmelde|videoüberwachung|zutrittskontroll",
+     "Sicherheits- und Brandmeldetechnik", "installieren", 1),
+    (r"aufzug|fahrtreppe", "Aufzugsanlagen", "warten und modernisieren", 1),
+    (r"kältetechnik|klimatechnik|klimaanlage|kälteanlage", "Klima- und Kälteanlagen", "warten", 1),
+    (r"rechenzentr", "Rechenzentren", "elektrisch ausrüsten", 2),
+    (r"elektroinstallation|elektroinstallationen", "Elektroinstallationen", "ausführen", 1),
+    (r"prüfung (?:elektrischer|ortsveränderlicher)|e-check|anlagenprüfung", "elektrische Anlagen", "prüfen", 1),
+]
+LOCAL_CUSTOMERS = [
+    (r"deutsche[nrs]? bahn|\bdb (?:netz|station|energie|infrago)|\bdb ag\b", "die Deutsche Bahn"),
+    (r"\bbvg\b", "die BVG"), (r"s-bahn", "die S-Bahn"), (r"\büstra\b", "die Üstra"),
+    (r"stadtwerke", "Stadtwerke"), (r"netzbetreiber", "Netzbetreiber"),
+]
+NATIONWIDE_RE = re.compile(r"deutschlandweit|bundesweit|in ganz deutschland", re.I)
+
+
+def local_aspekt(pages: list[dict]) -> dict:
+    """{konkreter_aspekt}, aspekt_fakt, aspekt_quelle from the pages alone (no Claude); {} if none.
+    A field counts only if the company's pages name it at least twice (an ad: once)."""
+    hits = []
+    for pat, obj, verb, weight in LOCAL_FIELDS:
+        n, best_url, best_n = 0, "", 0
+        for p in pages:
+            k = len(re.findall(pat, p.get("text", ""), re.I))
+            if p.get("kind") == "stellenanzeige":
+                k = min(k, 1) * 2     # an ad repeats its job title; it counts once, but it is about this job
+            n += k
+            if k > best_n:
+                best_url, best_n = p.get("url", ""), k
+        if n >= 2:
+            hits.append((n * weight + (2 if weight == 3 else 0), n, obj, verb, best_url, pat, weight))
+    if not hits:
+        return {}
+    hits.sort(key=lambda h: (h[2] == "Anlagen", -h[0]))     # "Anlagen in Betrieb nehmen" only as the second part
+    first = hits[0]
+    if first[2] == "Anlagen":
+        return {}
+    second = next((h for h in hits[1:2] if h[0] >= first[0] / 3), None)
+    allt = " ".join(p.get("text", "") for p in pages)
+    cust = []
+    if first[6] == 3:       # customers only where they fit the field (grid, rail, energy)
+        for pat, label in LOCAL_CUSTOMERS:
+            if len(re.findall(pat, allt, re.I)) >= 1 and label not in cust:
+                cust.append(label)
+    lead = ("für " + " und ".join(cust[:2]) + " ") if cust else ("deutschlandweit " if NATIONWIDE_RE.search(allt) else "")
+    if second is None:
+        body = f"{first[2]} {first[3]}"
+    elif second[2] == "Anlagen":                    # "… bauen und in Betrieb nehmen"
+        body = f"{first[2]} {first[3]} und {second[3]}"
+    elif second[3] == first[3]:
+        body = f"{first[2]} und {second[2]} {first[3]}"
+    else:
+        body = f"{first[2]} {first[3]} und {second[2]} {second[3]}"
+    aspekt = (lead + body).strip()
+    if len(words(aspekt)) > 16:
+        aspekt = (lead + f"{first[2]} {first[3]}").strip()
+    fakt = "automatisch aus den Texten (ohne Claude): " + ", ".join(
+        f"{'Inbetriebnahme' if h[2] == 'Anlagen' else h[2]} {h[1]}×" for h in hits[:4])
+    if cust:
+        fakt += "; Kunden genannt: " + ", ".join(cust)
+    return {"konkreter_aspekt": aspekt, "aspekt_fakt": fakt, "aspekt_quelle": first[4]}

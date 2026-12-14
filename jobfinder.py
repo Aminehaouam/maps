@@ -436,6 +436,7 @@ class Employer:
     contact_form: str = ""
     fact_pages: list = field(default_factory=list)   # page texts for "why this company"
     ad_pages: list = field(default_factory=list)     # the company's own ad texts, also a source for it
+    site_alts: list = field(default_factory=list)    # (homepage, why) other websites named in its ads
     satz: dict = field(default_factory=dict)         # firmensatz columns
     ad_email: str = ""          # what the Arbeitsagentur ad names, even if the website names another
     email_dead: bool = False
@@ -996,7 +997,7 @@ def score_email(email: str, site_dom: str, page_kind: str, near_apply: bool = Fa
     local, dom = email.split("@", 1)
     plain = local.replace("-", "").replace(".", "").replace("_", "")
     s = 0
-    if re.search(r"bewerb|karriere|jobs?$|^job|personal|ausbildung|azubi|recruit|^hr$|stellen", local):
+    if re.search(r"bewerb|karriere|jobs?$|^job|jobservice|personal|ausbildung|azubi|recruit|^hr$|stellen", local):
         s += 50
     elif EMAIL_SCHOOL_RE and re.search(EMAIL_SCHOOL_RE, local):
         s += 45   # bfs-pflege@, pflegeschule@: the school takes the Ausbildung applications
@@ -1004,8 +1005,8 @@ def score_email(email: str, site_dom: str, page_kind: str, near_apply: bool = Fa
         s += 30
     elif re.search(r"^(info|kontakt|contact|mail|post|office|verwaltung|empfang|zentrale)", local):
         s += 15
-    if JUNK_LOCAL_RE.search(local):
-        s -= 60
+    if JUNK_LOCAL_RE.search(local) or local.count("-") >= 3:
+        s -= 60   # a campaign address like bahn-azubis-gegen-hass-und-gewalt@ is not for applications
     if re.search(r"praktikum|praktika|werkstudent|schuelerpraktik|ehrenamt|fsj|bfd|freiwillig", local):
         s -= 30   # internships / volunteering, not Ausbildung or a job
     if dom.lower() in FREEMAIL:
@@ -1147,7 +1148,19 @@ def sitemap_urls(fetcher: Fetcher, root: str, site_dom: str, limit: int = 400) -
 JOBBOARD_DOMAINS = {"arbeitsagentur.de", "stepstone.de", "indeed.com", "indeed.de", "join.com", "personio.de",
                     "softgarden.io", "softgarden.de", "jobs.de", "kimeta.de", "meinestadt.de", "azubiyo.de",
                     "ausbildung.de", "aubi-plus.de", "jobware.de", "monster.de", "xing.com", "linkedin.com",
-                    "workwise.io", "heyjobs.co", "talents.studysmarter.de", "recruitee.com", "smartrecruiters.com"}
+                    "workwise.io", "heyjobs.co", "talents.studysmarter.de", "recruitee.com", "smartrecruiters.com",
+                    # boards and applicant systems the Arbeitsagentur ads link to
+                    "compleet.com", "bewerbung.jobs", "europersonal.com", "jobboerse-direkt.de", "stellenanzeigen.de",
+                    "regio-jobanzeiger.de", "berliner-jobanzeiger.de", "shjft.de", "myworkdayjobs.com",
+                    "workday.com", "successfactors.com", "successfactors.eu", "dvinci.de", "dvinci-easy.com",
+                    "rexx-systems.com", "onlyfy.jobs", "jobs.personio.de", "jobs.personio.com", "jobvite.com",
+                    "greenhouse.io", "lever.co", "concludis.de", "connectoor.com", "talention.de", "kununu.com",
+                    "jobninja.com", "jobrapido.com", "stellenonline.de", "yourfirm.de", "jobanzeiger.de",
+                    "hokify.de", "jobmensa.de", "absolventa.de", "zvoove.com", "zvoove.cloud", "wa.me",
+                    "safelinks.protection.outlook.com", "outlook.com", "niiid.io", "bit.ly", "youtube.com",
+                    "tiktok.com", "kenjo.io", "umantis.com", "haufe.com", "piloga.de", "jobteaser.com",
+                    "ausbildung.net", "bewerbung.net", "nilohealth.com", "jobrad.org", "corporate-benefits.de",
+                    "urban-sports-club.com", "egym.com", "hansefit.de", "wellpass.de", "deutschlandticket.de"}
 
 # national/umbrella homepages that OSM mappers sometimes put on a local branch:
 # they are not the employer's own website, so contact data there would be wrong
@@ -1794,13 +1807,14 @@ JOB_WORD_RE = re.compile(r"elektr|mechatron|techniker|monteur|installateur|insta
 def stellenbezeichnung(title: str, ort: str = "", beruf: str = "") -> str:
     """The job title for "Bewerbung als …": without place, salary and slogans, with (m/w/d)."""
     t = re.sub(r"\s+", " ", title or "").strip()
-    if t and beruf and not JOB_WORD_RE.search(t):      # a slogan as title: use the Arbeitsagentur Beruf
+    if beruf and (not t or not JOB_WORD_RE.search(t)):      # a slogan as title: use the Arbeitsagentur Beruf
         t = re.sub(r"/in\b|/-in\b", "", beruf.split(" - ")[0]).strip()
     if not t:
         return ""
     t = t.split(" | ")[0]
     # "Wir suchen Elektroniker", "Verstärkung gesucht: Elektriker", "Jetzt bewerben als …"
-    t = re.sub(r"^(?:wir\s+suchen|gesucht|verstärkung\s+gesucht|jetzt\s+bewerben|werde|starte)\s*"
+    t = re.sub(r"^(?:verstärke[n]?\s+(?:sie|du)\s+unser\s+team(?:\s+ab\s+sofort)?|wir\s+suchen|gesucht|"
+               r"verstärkung\s+gesucht|jetzt\s+bewerben|werde|starte)\s*"
                r"(?:(?:dich|sie|euch)\s+)?(?:als\s+|:\s*)?(?:eine?n?\s+)?", "", t, flags=re.I)
     t = t[:1].upper() + t[1:]
     t = re.sub(r"\s*(?:ab\s*)?\d+[\d,.\s–-]*(?:€|euro|eur)\b.*$", "", t, flags=re.I)
@@ -1871,6 +1885,9 @@ def write_csv(path: Path, emps: list[Employer], delimiter: str) -> list[dict]:
                     old_ok and e.satz.get("satz_status") != "ok"):
                 for k in firmensatz.FIELDS:      # sentences from an earlier run stay
                     row[k] = prev.get(k, "")
+                if not row.get("konkreter_aspekt") and e.satz.get("konkreter_aspekt"):
+                    for k in ("konkreter_aspekt", "aspekt_fakt", "aspekt_quelle"):
+                        row[k] = e.satz.get(k, "")
             used_old.add(id(prev))
         rows.append(row)
     # keep rows from earlier runs that this run did not return, if you gave
@@ -2070,6 +2087,76 @@ def merge_by_website(emps: list[Employer]) -> list[Employer]:
     return [e for e in emps if id(e) not in gone]
 
 
+AD_URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"'()\[\]{},;]+", re.I)
+_TRADE_WORDS = {"elektro", "technik", "elektrotechnik", "elektronik", "service", "personal", "energie", "energietechnik",
+                "gebaeudetechnik", "haustechnik", "installation", "anlagenbau", "industrie", "montage", "bau",
+                "berlin", "berliner", "deutschland", "germany", "international", "solutions", "systems", "gruppe",
+                "engineering", "consulting", "holding", "facility", "management", "jobs", "karriere", "personaldienst",
+                "zeitarbeit", "personalservice", "dienstleistungen", "elektroanlagen", "elektrobau", "sicherheit"}
+_SHORT_GENERIC = {"und", "the", "der", "die", "das", "von", "fuer", "mit", "ihr", "neu", "nord", "sued", "ost", "west"}
+
+
+def name_fits_domain(name: str, dom: str) -> bool:
+    """True if the domain is plainly this company's: a distinctive word of its name is in it."""
+    label = re.sub(r"[^a-z0-9]", "", dom.split(".")[0] if dom.count(".") == 1 else dom.rsplit(".", 2)[-2])
+    if len(label) < 3 or label in _TRADE_WORDS or OTHER_CITY_RE.fullmatch(label):
+        return False     # berlin.de, elektro.de …: a city portal or trade word, not this company
+    words = [w for w in norm_name(name).split() if w not in _GENERIC_FIRM_WORDS]
+    if any(len(w) >= 4 and w in label and w not in _TRADE_WORDS and not OTHER_CITY_RE.fullmatch(w)
+           for w in _distinct_tokens(name)):
+        return True
+    if any(w == label for w in words if len(w) >= 3 and w not in _SHORT_GENERIC):
+        return True
+    joined = "".join(words[:3])
+    if len(label) >= 5 and (label.startswith(joined[:max(5, len(label))]) or joined.startswith(label)):
+        return True
+    generic = DOMAIN_GENERIC | DOMAIN_GENERIC_EXTRA | _GENERIC_FIRM_WORDS | _SHORT_GENERIC | _TRADE_WORDS
+    first = words[0] if words else ""
+    if len(first) >= 3 and first not in generic and not OTHER_CITY_RE.fullmatch(first) and label.startswith(first) \
+            and (len(label) == len(first) or not label[len(first)].isdigit()):
+        return True     # "gpc Ges. für …" -> gpc-berlin.de, "ISS Integrated …" -> issworld.com
+    initials = "".join(w[0] for w in words if w not in _SHORT_GENERIC and len(w) > 1)
+    return len(initials) >= 3 and (label == initials or label.startswith(initials) and len(label) <= len(initials) + 6)
+
+
+def ad_site_candidates(d: dict, firma: str) -> list[tuple[str, str]]:
+    """Websites an Arbeitsagentur ad names for the company: (homepage, why), best first.
+    A link counts only if its domain carries the company's name or is the domain of the
+    ad's own e-mail address; job boards, applicant systems and benefit sites never count."""
+    text = deobfuscate(ba.description_text(d) or "")
+    bad = FREEMAIL | UMBRELLA_DOMAINS | JOBBOARD_DOMAINS
+    mail_doms = []
+    for m in EMAIL_RE.findall(text):
+        dom = registered_domain(m.split("@")[1].lower().strip("."))
+        if dom and dom not in bad and not m.lower().endswith(BAD_EMAIL_END) and dom not in mail_doms:
+            mail_doms.append(dom)
+    links = [("link in the ad text", u) for u in AD_URL_RE.findall(text)]
+    links += [("company link of the ad", d.get("allianzpartnerUrl") or ""),
+              ("application link of the ad", d.get("externeURL") or "")]
+    named, by_mail = [], []
+    for why, u in links:
+        u = urllib.parse.unquote(u.strip().rstrip(".:"))
+        if not u:
+            continue
+        host = urllib.parse.urlparse(normalize_website(u)).netloc.lower()
+        dom = registered_domain(host)
+        if not dom or "." not in dom or dom in bad or any(dom.endswith("." + b) for b in bad):
+            continue
+        if name_fits_domain(firma, dom):
+            named.append((f"https://{dom}/", f"{why}: {u[:80]}"))
+        elif dom in mail_doms:
+            by_mail.append((f"https://{dom}/", f"{why}, same domain as the ad's e-mail: {u[:80]}"))
+    for dom in mail_doms:
+        why = "domain of the ad's e-mail address"
+        (named if name_fits_domain(firma, dom) else by_mail).append((f"https://{dom}/", why + f" ({dom})"))
+    out, seen = [], set()
+    for url, why in named + by_mail:
+        if url not in seen:
+            seen.add(url)
+            out.append((url, why))
+    return out
+
+
 def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_ads: int = 2) -> None:
     """Use the ads themselves: they prove hiring/training and often name the
     contact person and an application e-mail."""
@@ -2095,6 +2182,9 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
                                       profile.kind, ME)
         if not d:
             continue
+        for url, why in ad_site_candidates(d, emp.name):
+            if url not in [u for u, _ in emp.site_alts]:
+                emp.site_alts.append((url, f"Stellenanzeige ({why})"))
         if d.get("istArbeitnehmerUeberlassung"):
             emp.notes.append("Zeitarbeit (laut Anzeige)")
         if d.get("istPrivateArbeitsvermittlung"):
@@ -2133,6 +2223,8 @@ def apply_ad_details(emp: Employer, client: ba.BAClient, profile: Profile, max_a
             fl = find_flag(text, HOUSING_RE)
             if fl:
                 emp.housing, emp.housing_source = fl[:200], ad["url"]
+    if not emp.website and emp.site_alts:     # the ad names the company's website
+        emp.website, emp.website_source = emp.site_alts[0]
 
 
 # --------------------------------------------------------------------------
@@ -2233,37 +2325,56 @@ def prioritize(e: Employer, kind: str) -> dict:
     }
 
 
-STELLEN_FIELDS = ["prioritaet", "passung", "titel", "referenznummer", "ba_referenznummer", "firma", "ort", "entfernung_km", "beruf", "fachrichtung",
-                  "passt", "spricht_dagegen", "pruefen", "quereinstieg", "zeitarbeit", "arbeitszeit", "vertrag",
-                  "gehalt", "beginn", "veroeffentlicht", "anzeige", "bewerbung_online", "email", "ansprechpartner",
-                  "telefon", "website", "quelle", "status"]
+# same column names as the main list wherever the meaning is the same, so the sender reads both
+STELLEN_FIELDS = ["beste_stelle", "prioritaet", "passung", "name", "stellenbezeichnung", "ad_title", "referenznummer",
+                  "ba_referenznummer", "ad_url", "bewerbung_online", "email", "ad_email", "contact", "anrede",
+                  "phone", "website", "address", "ort", "entfernung_km", "beruf", "fachrichtung", "passt",
+                  "spricht_dagegen", "pruefen", "quereinstieg", "zeitarbeit", "arbeitszeit", "vertrag", "gehalt",
+                  "ad_start", "veroeffentlicht", "quelle", "firma_offiziell", "firma_im_satz", "firmensatz",
+                  "firmensatz_kurz", "konkreter_aspekt", "aspekt_fakt", "aspekt_quelle", "satz_status",
+                  "status", "status_date", "my_notes"]
+STELLEN_FROM_ROW = ("email", "ad_email", "contact", "anrede", "phone", "website", "address", "firma_offiziell",
+                    "firma_im_satz", "firmensatz", "firmensatz_kurz", "konkreter_aspekt", "aspekt_fakt",
+                    "aspekt_quelle", "satz_status", "status", "status_date", "my_notes")
 
 
 def write_openings(out: Path, emps: list[Employer], kind: str, rows: list[dict]) -> None:
-    """Every single opening as its own row, best fit first: <list>_stellen.csv"""
-    status_of = {(r.get("name"), r.get("address")): r.get("status", "") for r in rows}
+    """Every single opening as its own row, best fit first: <list>_stellen.csv.
+    beste_stelle = "ja" marks the one opening per company to apply for (the main list's ad);
+    a company appears once with "ja", so sending only those rows never mails a company twice."""
+    row_of = {(r.get("name"), r.get("address")): r for r in rows}
     lines = []
     for e in emps:
-        for o in openings(e, kind):
-            lines.append({
-                "prioritaet": o["level"], "passung": o["fit"], "titel": o["title"], "referenznummer": o.get("ref", ""),
-                "ba_referenznummer": o.get("ba_ref", ""), "firma": e.name,
-                "ort": o.get("ort") or town_of(e.address), "entfernung_km": o.get("entfernung", ""),
+        ops = openings(e, kind)
+        if not ops:
+            continue
+        best = min(range(len(ops)), key=lambda k: (PRIO_RANK[ops[k]["level"]], -ops[k]["fit"]))
+        row = row_of.get((e.name, e.address), {})
+        for k, o in enumerate(ops):
+            ort = o.get("ort") or town_of(e.address)
+            line = {
+                "beste_stelle": "ja" if k == best else "", "prioritaet": o["level"], "passung": o["fit"],
+                "name": e.name, "stellenbezeichnung": stellenbezeichnung(o["title"], ort, o.get("beruf", "")),
+                "ad_title": o["title"], "referenznummer": o.get("ref", ""), "ba_referenznummer": o.get("ba_ref", ""),
+                "ad_url": o["url"], "bewerbung_online": o.get("apply_url", ""),
+                "ort": ort, "entfernung_km": o.get("entfernung", ""),
                 "beruf": o.get("beruf", ""), "fachrichtung": o.get("fachrichtung", ""),
                 "passt": " · ".join(o["plus"]), "spricht_dagegen": " · ".join(o["minus"]),
                 "pruefen": " · ".join(o["check"]), "quereinstieg": "ja" if o.get("quereinstieg") else "",
                 "zeitarbeit": "ja" if o.get("zeitarbeit") else "", "arbeitszeit": o.get("arbeitszeit", ""),
-                "vertrag": o.get("vertrag", ""), "gehalt": o.get("gehalt", ""), "beginn": o.get("start", ""),
-                "veroeffentlicht": o.get("published", ""), "anzeige": o["url"],
-                "bewerbung_online": o.get("apply_url", ""), "email": e.ad_email or e.email,
-                "ansprechpartner": e.contact, "telefon": e.phone, "website": e.website, "quelle": o["source"],
-                "status": status_of.get((e.name, e.address), ""),
-            })
-    lines.sort(key=lambda r: (PRIO_RANK[r["prioritaet"]], -r["passung"], r["firma"].lower()))
+                "vertrag": o.get("vertrag", ""), "gehalt": o.get("gehalt", ""), "ad_start": o.get("start", ""),
+                "veroeffentlicht": o.get("published", ""), "quelle": o["source"],
+            }
+            for f in STELLEN_FROM_ROW:
+                line[f] = row.get(f, "")
+            if not line["email"]:
+                line["email"] = e.email
+            lines.append(line)
+    lines.sort(key=lambda r: (PRIO_RANK[r["prioritaet"]], -r["passung"], r["name"].lower()))
     side = out.with_name(out.stem + "_stellen.csv")
     try:
         with open(side, "w", newline="", encoding="utf-8-sig") as f:
-            w = csv.DictWriter(f, fieldnames=STELLEN_FIELDS, delimiter=";")
+            w = csv.DictWriter(f, fieldnames=STELLEN_FIELDS, delimiter=";", extrasaction="ignore")
             w.writeheader()
             w.writerows(lines)
         log(f"wrote {len(lines)} openings, best fit first, to {side.name}")
@@ -2284,6 +2395,25 @@ UNREAD_NOTES = ("website not reachable", "website blocks automatic reading")
 CRAWL_FIELDS = ("email", "email_source", "other_emails", "contact", "contact_source", "evidence",
                 "evidence_source", "evidence_text", "international", "international_source",
                 "housing", "housing_source", "contact_form", "site_jobs")
+
+
+def crawl_with_alts(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskCache, refresh: bool) -> None:
+    """Read the website; if it does not load, try the other websites its job ads name."""
+    tried = {registered_domain(urllib.parse.urlparse(emp.website).netloc)}
+    while True:
+        n0, gen = len(emp.notes), NET.outages
+        crawl_cached(emp, fetcher, profile, cache, refresh)
+        dead = any(n.startswith("website not reachable") for n in emp.notes[n0:])
+        if not dead or NET.outages != gen:
+            return
+        nxt = next(((u, why) for u, why in emp.site_alts
+                    if registered_domain(urllib.parse.urlparse(u).netloc) not in tried), None)
+        if not nxt:
+            return
+        old = emp.website
+        tried.add(registered_domain(urllib.parse.urlparse(nxt[0]).netloc))
+        emp.website, emp.website_source = nxt
+        emp.notes = emp.notes[:n0] + [f"{old} does not work; using {nxt[0]} from the job ad instead"]
 
 
 def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskCache, refresh: bool) -> bool:
@@ -2358,6 +2488,25 @@ SATZ_COLUMNS = ["firma_offiziell", "firma_im_satz", "ansprechpartner", "email_be
                 "sicherheit", "konkreter_aspekt", "aspekt_fakt", "aspekt_quelle", "status"]
 
 
+def local_aspects(emps) -> None:
+    """{konkreter_aspekt} written by the app itself from the website and ad texts, wherever
+    Claude did not write one (no key, over the limit, or Claude found nothing)."""
+    n = 0
+    for e in emps:
+        if e.satz == {} or (e.satz.get("konkreter_aspekt") or "").strip():
+            continue          # kept from an earlier run, or Claude wrote one
+        if any(n.startswith(("Zeitarbeit", "Personalvermittlung")) for n in e.notes) or AGENCY_RE.search(e.name):
+            continue          # an agency's own pages say nothing about the company you would work for
+        r = firmensatz.local_aspekt(e.fact_pages + e.ad_pages)
+        if r:
+            if e.satz.get("aspekt_fakt"):
+                r["aspekt_fakt"] += f" (Claude: {e.satz['aspekt_fakt'][:120]})"
+            e.satz = {**e.satz, **r}
+            n += 1
+    if n:
+        log(f"  {n} companies got their {{konkreter_aspekt}} from the app itself (keywords of their pages)")
+
+
 def write_sentences(emps, profile, out: Path, cache, run_pool, key, model, about, max_n, applied: set) -> None:
     """Write {firmensatz} and {firmensatz_kurz} for the companies you can apply to."""
     # already applied: a status in this list or (from the app) in your other lists, by domain or name
@@ -2367,7 +2516,7 @@ def write_sentences(emps, profile, out: Path, cache, run_pool, key, model, about
     for row in load_existing(out).values():
         # kept only if it already has everything this section needs (older runs had no aspect)
         if row.get("satz_status") == "ok" and row.get("website") and (
-                not want_aspekt or row.get("konkreter_aspekt") or row.get("aspekt_fakt")):
+                not want_aspekt or row.get("konkreter_aspekt")):
             have_ok.add(row["website"])
         if (row.get("status") or "").strip():
             for v in (row.get("email", ""), row.get("website", "")):
@@ -2399,11 +2548,25 @@ def write_sentences(emps, profile, out: Path, cache, run_pool, key, model, about
             e.satz = {"satz_status": "überspringen: Priorität D (passt schlecht, siehe Passung)"}
         else:
             targets.append(e)
-    targets.sort(key=lambda e: -score_employer(e))
+    if RATE_FIT:       # the openings that fit you best first
+        def rank(e):
+            pr = prioritize(e, PROFILE_KIND)
+            return (PRIO_RANK.get(pr["prioritaet"], 9), -int(pr.get("passung") or 0), -score_employer(e))
+        targets.sort(key=rank)
+    else:
+        targets.sort(key=lambda e: -score_employer(e))
+    if not key:
+        for e in targets:
+            e.satz = {"satz_status": "später: Firmensätze brauchen den Anthropic-Schlüssel (Einstellungen)"}
+        targets = []
     if len(targets) > max_n:
         log(f"  {len(targets) - max_n} more companies get their sentences in the next run "
             f"(at most {max_n} per search, see settings)")
+        for e in targets[max_n:]:
+            e.satz = {"satz_status": f"später: nächste Suche (höchstens {max_n} Firmen pro Suche, siehe Einstellungen)"}
     targets = targets[:max_n]
+    if want_aspekt:
+        local_aspects(emps)
     if not targets:
         return
     writer = firmensatz.Writer(key, model, about, profile.key, cache, log, aspekt=want_aspekt)
@@ -2430,6 +2593,8 @@ def write_sentences(emps, profile, out: Path, cache, run_pool, key, model, about
                 continue
             st = firmensatz.starter_of(e.satz["firmensatz"])
         last.append(st)
+    if want_aspekt:
+        local_aspects(targets)
     ok = sum(1 for e in targets if e.satz.get("satz_status") == "ok")
     if writer.disabled:
         status("claude", "error", writer.disabled)
@@ -2534,7 +2699,7 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
     global TYPE_RANK, DOMAIN_GENERIC_EXTRA, DOMAIN_PREFIXES, LINK_BOOST, EMAIL_DEPT_RE, EMAIL_SCHOOL_RE, COLLECT_FACTS
     global ME, RATE_FIT, PROFILE_KIND
     stop = stop or threading.Event()
-    COLLECT_FACTS = bool(satz_key) and crawl
+    COLLECT_FACTS = (bool(satz_key) or profile_key.startswith("elektro")) and crawl   # elektro: {konkreter_aspekt}
     profile = PROFILES[profile_key]
     global PROFILE_KEY
     ME, RATE_FIT, PROFILE_KIND, PROFILE_KEY = me or fitmod.Me(), profile.rate_fit, profile.kind, profile.key
@@ -2752,7 +2917,7 @@ def run_search(profile_key: str, place: dict, out: Path, *, broad: bool = True, 
                 f"requests per host, robots.txt respected; websites read before are taken from memory) ...")
             n = bad = 0
             status("web", "busy", f"liest {len(todo)} Websites")
-            for e in run_pool(lambda emp: crawl_cached(emp, fetcher, profile, cache, refresh), todo,
+            for e in run_pool(lambda emp: crawl_with_alts(emp, fetcher, profile, cache, refresh), todo,
                               "Websites lesen"):
                 n += 1
                 bad += any(x.startswith(UNREAD_NOTES) for x in e.notes)
