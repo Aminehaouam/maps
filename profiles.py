@@ -219,6 +219,7 @@ def classify_elektro(tags: dict, broad: bool = True) -> tuple[str, str] | None:
 GASTRO_NAME_RE = "Hotel|Gasthof|Gasthaus|Landgasthof|Brauhaus|Wirtshaus|Romantikhotel|Schlosshotel"
 GASTRO_EXCLUDE_RE = re.compile(
     r"mcdonald|burger king|kfc|subway|domino|pizza hut|döner|doener|kebab|imbiss|snack|"
+    r"bäckerei|baeckerei|backhaus|backstube|starbucks|coffee fellows|tchibo|balzac|espresso house|"
     r"hundehotel|tierhotel|katzenhotel|hotel mama|insektenhotel|bienenhotel|parkplatz|haltestelle",
     re.I)
 _GASTRO_RE = re.compile(GASTRO_NAME_RE, re.I)
@@ -247,6 +248,14 @@ def classify_gastro(tags: dict, broad: bool = True) -> tuple[str, str] | None:
         return "Biergarten", "broad: amenity=biergarten"
     if tour in ("guest_house", "motel"):
         return "Pension / Gasthof", f"broad: tourism={tour}"
+    if tour == "hostel":
+        return "Jugendherberge / Hostel", "broad: tourism=hostel"
+    if tags.get("leisure") == "resort" or tour == "theme_park":
+        return "Resort / Freizeitpark", f"broad: {'leisure=resort' if tour != 'theme_park' else 'tourism=theme_park'}"
+    if am == "exhibition_centre":
+        return "Veranstaltungsort", "broad: amenity=exhibition_centre"
+    if am == "cafe" and not tags.get("shop") and tags.get("cuisine", "") not in ("coffee_shop", "donut", "ice_cream"):
+        return "Café", "broad: amenity=cafe"
     m = _GASTRO_RE.search(name)
     if m and any(k in tags for k in ("amenity", "tourism", "addr:street", "website")):
         return ("Hotel" if "hotel" in m.group(0).lower() else "Gasthof"), f"broad: name~{m.group(0)}"
@@ -301,6 +310,8 @@ class Profile:
     ba_beruf_exclude: str = ""   # Arbeitsagentur Beruf of the ad that is never yours
     rate_fit: bool = False       # score every ad against your profile (fit.py)
     always_agencies: bool = False   # keep temp agencies (ranked down) instead of dropping them
+    beruf_keep: str = ""        # if set: keep only ads whose Arbeitsagentur Beruf matches (empty Beruf: title)
+    beruf_default: str = ""     # the job title in the letter when nothing more exact is known
 
 
 MAIL_BODY_AUSBILDUNG = """{anrede}
@@ -348,7 +359,7 @@ ELEKTRO_JOB_EVIDENCE = Evidence(
 GASTRO_EVIDENCE = Evidence(
     term=(r"fachkraft\s+für\s+restaurants|veranstaltungsgastronomie|restaurantfach\w*|hotelfach\w*"
           r"|fach(?:mann|frau|kraft)\s+für\s+restaurants|fachkraft\s+(?:im\s+)?gastgewerbe"
-          r"|fachkraft\s+(?:für\s+)?gastronomie"
+          r"|fachkraft\s+(?:für\s+)?gastronomie|hotelmanagement|hotelkauf\w*"
           r"|ausbildung\w*[^.]{0,50}?\b(?:gastronomie|restaurant|hotel|service)\w*"),
     context=AUSBILDUNG_CTX,
     strong=r"^ausbildung",
@@ -442,7 +453,38 @@ _ELEKTRO_BROAD_TAGS = ['["shop"="electrical"]', '["craft"="electronics_repair"]'
                        '["man_made"="works"]["name"]', '["industrial"]["name"]']
 _GASTRO_TAGS = ['["tourism"="hotel"]', '["amenity"="restaurant"]']
 _GASTRO_BROAD_TAGS = ['["amenity"="events_venue"]', '["amenity"="conference_centre"]',
-                      '["craft"="caterer"]', '["amenity"="biergarten"]', '["tourism"="guest_house"]']
+                      '["craft"="caterer"]', '["amenity"="biergarten"]', '["tourism"="guest_house"]',
+                      '["tourism"="hostel"]', '["leisure"="resort"]', '["tourism"="theme_park"]',
+                      '["amenity"="exhibition_centre"]', '["amenity"="cafe"]']
+
+# the Gastro Ausbildungen you apply for (no kitchen, no Systemgastronomie), in order of preference:
+# (pattern in an ad / on a website, the name used in "Bewerbung um einen Ausbildungsplatz als …")
+GASTRO_BERUFE = [
+    (r"restaurants?\s+und\s+veranstaltungsgastronomie|restaurantfach\w*",
+     "Fachkraft für Restaurants und Veranstaltungsgastronomie (m/w/d)"),
+    (r"hotelfach(?:mann|frau|leute|kraft)\w*", "Hotelfachmann (m/w/d)"),
+    (r"fachkraft\s*(?:-\s*|für\s+|im\s+)?(?:gastronomie|gastgewerbe)\b(?!\s*\(?\s*(?:schwerpunkt\s+)?system)",
+     "Fachkraft Gastronomie (m/w/d)"),
+    (r"(?:kauf(?:mann|frau|leute)\w*\s*(?:/-?\s*\w+\s*)?(?:-\s*|für\s+|im\s+)?)?hotelmanagement"
+     r"|hotelkauf(?:mann|frau|leute)\w*", "Kaufmann für Hotelmanagement (m/w/d)"),
+]
+GASTRO_BERUF_KEEP = (r"restaurants und veranstaltungsgastronomie|hotelfach|hotelmanagement"
+                     r"|^fachkraft - gastronomie$")
+
+
+def gastro_berufe(text: str, need_context: bool = False) -> list[str]:
+    """The Gastro Ausbildungen named in a text, in order of preference. need_context: only where
+    "Ausbildung"/"Azubi" is near (on websites, where the words can also mean a finished job)."""
+    out = []
+    for pat, label in GASTRO_BERUFE:
+        for m in re.finditer(pat, text or "", re.I):
+            if need_context:
+                near = text[max(0, m.start() - 150):m.end() + 150]
+                if not re.search(r"ausbild|azubi|auszubild|lehrstelle", near, re.I):
+                    continue
+            out.append(label)
+            break
+    return out
 
 # every search word that finds Elektro jobs at the Arbeitsagentur (tested: each adds ads the others miss)
 ELEKTRO_JOB_TERMS = ["Elektroniker", "Elektriker", "Elektroinstallateur", "Elektrofachkraft", "Elektromonteur",
@@ -529,19 +571,25 @@ PROFILES: dict[str, Profile] = {
     ),
     "gastro": Profile(
         key="gastro", label="Gastronomie · Ausbildung",
-        title="Ausbildungsbetriebe für Fachkräfte für Restaurants und Veranstaltungsgastronomie",
+        title="Ausbildungsbetriebe in Restaurant, Service und Hotel",
         kind="ausbildung", file_prefix="gastro", evidence_label="bildet aus",
-        evidence_long="Bildet nachweislich in Restaurant/Service/Hotel aus",
+        evidence_long="Bildet nachweislich in Restaurant/Service/Hotel aus (Fachkraft für Restaurants und "
+                      "Veranstaltungsgastronomie, Hotelfachmann, Fachkraft Gastronomie, Kaufmann für Hotelmanagement)",
         classify=classify_gastro, tag_filters=_GASTRO_TAGS, broad_tag_filters=_GASTRO_BROAD_TAGS,
         name_re=GASTRO_NAME_RE, broad_name_re="", evidence=GASTRO_EVIDENCE,
-        ba_terms=["Fachkraft für Restaurants und Veranstaltungsgastronomie", "Restaurantfachmann"],
-        ba_angebotsart=4, ba_title_re=r"restaurant|gastronom|service|hotelfach",
+        ba_terms=["Fachkraft für Restaurants und Veranstaltungsgastronomie", "Restaurantfachmann", "Hotelfachmann",
+                  "Hotelmanagement", "Kaufmann für Hotelmanagement", "Fachkraft Gastronomie", "Hotel",
+                  "Gastronomie", "Restaurant", "Gastgewerbe"],
+        ba_angebotsart=4, ba_title_re=r"restaurant|gastronom|hotelfach|hotelmanagement|hotelkauf|gastgewerbe",
+        ba_title_exclude=(r"duales?\s+studium|bachelor|studiengang|praktikum|werkstudent|minijob|systemgastronom"),
+        beruf_keep=GASTRO_BERUF_KEEP,
+        beruf_default="Fachkraft für Restaurants und Veranstaltungsgastronomie (m/w/d)",
         mail_subject="Bewerbung um einen Ausbildungsplatz als Fachkraft für Restaurants und "
                      "Veranstaltungsgastronomie (m/w/d)",
-        mail_body=MAIL_BODY_AUSBILDUNG.replace(
-            "{beruf}", "Fachkraft für Restaurants und Veranstaltungsgastronomie (m/w/d)"),
-        type_rank={"Hotel": 0, "Restaurant": 1, "Veranstaltungsort": 2, "Catering": 3, "Gasthof": 4,
-                   "Pension / Gasthof": 5, "Biergarten": 6},
+        mail_body=MAIL_BODY_AUSBILDUNG,     # {beruf}: the row's stellenbezeichnung (Hotelfachmann, …)
+        type_rank={"Hotel": 0, "Restaurant": 1, "Resort / Freizeitpark": 2, "Veranstaltungsort": 3,
+                   "Catering": 4, "Gasthof": 5, "Pension / Gasthof": 6, "Jugendherberge / Hostel": 7,
+                   "Biergarten": 8, "Café": 9},
         priority_types=("Hotel",),
         domain_generic=_GASTRO_GENERIC,
     ),

@@ -8,7 +8,7 @@ Four sections:
 | **Pflege · Ausbildung** | Ausbildungsbetriebe für Pflegefachmann/-frau: Krankenhäuser, Pflegeheime, ambulante Pflegedienste (plus Rehakliniken, Hospize, Tagespflege in the broad search) |
 | **Elektroniker · Ausbildung** | Betriebe for every Elektroniker specialty: Elektrohandwerk (Energie- und Gebäudetechnik), Industrie (Betriebstechnik, Automatisierung, Geräte und Systeme), Stadtwerke/Netzbetreiber, Gebäudetechnik, Solar, Informations- und Systemtechnik |
 | **Elektroniker · Job** | The same employers, checked for open Elektroniker/Elektriker positions instead of Ausbildung |
-| **Gastronomie · Ausbildung** | Hotels, restaurants, event venues and caterers for Fachkraft für Restaurants und Veranstaltungsgastronomie (Restaurantfachmann/-frau) |
+| **Gastronomie · Ausbildung** | Hotels, restaurants, resorts, event venues, caterers, hostels and cafés for the service and hotel Ausbildungen: Fachkraft für Restaurants und Veranstaltungsgastronomie, Hotelfachmann/-frau, Fachkraft Gastronomie (Restaurantservice), Kaufmann/-frau für Hotelmanagement. No kitchen (Koch, Fachkraft Küche) and no Systemgastronomie. |
 
 ### Windows app (easiest)
 
@@ -92,9 +92,17 @@ Profiles: `pflege`, `elektro-ausbildung`, `elektro-job`, `gastro`. Options:
      works with a website and names with Automation/Schaltanlagen/Stadtwerke …
    * Gastronomie: `tourism=hotel`, `amenity=restaurant`; broad adds
      `amenity=events_venue|conference_centre|biergarten`, `craft=caterer`,
-     `tourism=guest_house` and Gasthof/Brauhaus names. Fast food, burger and
-     kebab places, cafés and bars are left out. In Bundesland/Germany mode only restaurants with a
+     `tourism=guest_house|hostel|theme_park`, `leisure=resort`, `amenity=exhibition_centre|cafe`
+     and Gasthof/Brauhaus names. Fast food, burger and kebab places, bakery and coffee
+     chains are left out. In Bundesland/Germany mode only restaurants with a
      website are kept (there are over 100,000).
+     The Arbeitsagentur search keeps only ads whose Beruf is one of the four
+     Ausbildungen above (Koch/Köchin and Systemgastronomie ads are dropped).
+     Each row gets `ausbildungen` (all of the four the company offers, from its
+     ads first, then from its website) and `stellenbezeichnung` (the one used in
+     the letter: from the ad, else from the website, else Fachkraft für
+     Restaurants und Veranstaltungsgastronomie (m/w/d)). Betreff and letter use it:
+     „Bewerbung um einen Ausbildungsplatz als Hotelfachmann (m/w/d)“.
 3. **Arbeitsagentur** job search (public API): ads for the section's job,
    grouped per employer and matched to the OSM employer nearby, or added as
    their own row. Ad texts are read for e-mail, contact, temp-agency flag.

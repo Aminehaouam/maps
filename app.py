@@ -328,7 +328,8 @@ def public_settings(st: dict) -> dict:
 def static_info() -> dict:
     return {"profiles": [{"key": p.key, "label": p.label, "title": p.title, "kind": p.kind, "rate_fit": p.rate_fit,
                           "evidence_label": p.evidence_label, "evidence_long": p.evidence_long,
-                          "mail_subject": p.mail_subject, "mail_body": p.mail_body}
+                          "mail_subject": p.mail_subject, "mail_body": p.mail_body,
+                          "beruf_default": p.beruf_default}
                          for p in PROFILES.values()],
             "states": [[code, name] for code, (name, _) in STATES.items()]}
 
@@ -693,6 +694,10 @@ def selftest(report: str) -> int:
         ok &= PROFILES["pflege"].classify({"amenity": "bank", "name": "Sparkasse Klinikum"}) is None
         ok &= PROFILES["elektro-job"].classify({"craft": "electrician", "name": "Elektro Test"}) is not None
         ok &= PROFILES["gastro"].classify({"tourism": "hotel", "name": "Hotel Test"}) is not None
+        from profiles import gastro_berufe
+        ok &= gastro_berufe("Kaufmann/-frau - Hotelmanagement") == ["Kaufmann für Hotelmanagement (m/w/d)"]
+        ok &= gastro_berufe("Fachkraft - Gastronomie (Systemgastronomie)") == []
+        ok &= gastro_berufe("Koch/Köchin") == []
         f = fitmod.assess({"stellenangebotsTitel": "Elektroniker (m/w/d)"},
                           {"stellenangebotsBeschreibung": "Fehlersuche an SPS. Gute Deutschkenntnisse (B2)."},
                           "job", fitmod.Me())

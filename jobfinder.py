@@ -57,7 +57,7 @@ import firmensatz
 import firstnames
 import fit as fitmod
 import places
-from profiles import (HOUSING_RE, PROFILES, international_flag, STATES, Profile, find_evidence,
+from profiles import (gastro_berufe, HOUSING_RE, PROFILES, international_flag, STATES, Profile, find_evidence,
                       find_flag)
 
 # --------------------------------------------------------------------------
@@ -102,6 +102,7 @@ MAX_BYTES = 3_000_000
 
 CSV_FIELDS = [
     "name", "type", "address", "website", "email", "ad_email", "contact", "anrede", "stellenbezeichnung",
+    "ausbildungen",
     "evidence", "status",
     "status_date", "my_notes", "score",
     "ad_title", "ad_url", "ad_start", "ad_count", "referenznummer", "ba_referenznummer",
@@ -454,6 +455,7 @@ class Employer:
     housing: str = ""
     housing_source: str = ""
     ads: list = field(default_factory=list)      # Arbeitsagentur ads of this employer
+    site_ausbildungen: str = ""  # Gastro: Ausbildungen the website names ("Hotelfachmann (m/w/d); …")
     site_jobs: str = ""          # job titles on the company's own website: "title | url ;; ..."
     notes: list = field(default_factory=list)
 
@@ -1696,6 +1698,12 @@ def crawl_employer(emp: Employer, fetcher: Fetcher, profile: Profile) -> None:
         for prio, near, c in find_contacts(text):
             contacts.append((prio, near, c, src, kind_bonus))
 
+        if profile.key == "gastro":
+            have = [b for b in emp.site_ausbildungen.split("; ") if b]
+            for b in gastro_berufe(text, need_context=True):
+                if b not in have:
+                    have.append(b)
+            emp.site_ausbildungen = "; ".join(have)
         if emp.evidence != "yes":
             ev = find_evidence(text, profile.evidence)
             if ev:
@@ -1926,17 +1934,36 @@ def title_focus(tail: str, ort: str = "") -> str:
 DEFAULT_TITLE = {"elektro-job": "Elektroniker (m/w/d)",
                  "elektro-ausbildung": "Auszubildender zum Elektroniker (m/w/d)",
                  "pflege": "Auszubildender zum Pflegefachmann (m/w/d)",
-                 "gastro": "Auszubildender zur Fachkraft für Restaurants und Veranstaltungsgastronomie (m/w/d)"}
+                 "gastro": "Fachkraft für Restaurants und Veranstaltungsgastronomie (m/w/d)"}
 PROFILE_KEY = ""
 
 
 def employer_to_row(e: Employer) -> dict:
     row = _employer_row(e)
     ad = next((a for a in e.ads if a["title"] == row["ad_title"]), {})
+    if PROFILE_KEY == "gastro":
+        found = employer_ausbildungen(e)
+        row["ausbildungen"] = "; ".join(found)
+        row["stellenbezeichnung"] = found[0] if found else DEFAULT_TITLE["gastro"]
+        return row
     row["stellenbezeichnung"] = stellenbezeichnung(row["ad_title"], ad.get("ort", ""),
                                                    (ad.get("item") or {}).get("hauptberuf", "")) or \
         DEFAULT_TITLE.get(PROFILE_KEY, "")
     return row
+
+
+def employer_ausbildungen(e: Employer) -> list[str]:
+    """Gastro: the Ausbildungen this company offers: from its ads first, then from its website."""
+    out = []
+    for a in e.ads:
+        item = a.get("item") or {}
+        for b in gastro_berufe(item.get("hauptberuf", "") + " | " + a.get("title", "")):
+            if b not in out:
+                out.append(b)
+    for b in e.site_ausbildungen.split("; "):
+        if b and b not in out:
+            out.append(b)
+    return out
 
 
 def _employer_row(e: Employer) -> dict:
@@ -2050,6 +2077,10 @@ def fetch_ads(profile: Profile, place: dict, client: ba.BAClient, zeitarbeit: bo
                 continue
             if beruf_excl and beruf_excl.search(it.get("hauptberuf", "")) and not re.search(r"elektr", title, re.I):
                 continue
+            if profile.beruf_keep:
+                hb = it.get("hauptberuf", "")
+                if not (re.search(profile.beruf_keep, hb, re.I) if hb else title_re.search(title)):
+                    continue
             items[it.get("referenznummer", "")] = it
     out = list(items.values())
     if not zeitarbeit:
@@ -2495,7 +2526,7 @@ def town_of(address: str) -> str:
 UNREAD_NOTES = ("website not reachable", "website blocks automatic reading")
 CRAWL_FIELDS = ("email", "email_source", "other_emails", "contact", "contact_source", "evidence",
                 "evidence_source", "evidence_text", "international", "international_source",
-                "housing", "housing_source", "contact_form", "site_jobs")
+                "housing", "housing_source", "contact_form", "site_jobs", "site_ausbildungen")
 
 
 def crawl_with_alts(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskCache, refresh: bool) -> None:
@@ -2519,7 +2550,8 @@ def crawl_with_alts(emp: Employer, fetcher: Fetcher, profile: Profile, cache: Di
 
 def crawl_cached(emp: Employer, fetcher: Fetcher, profile: Profile, cache: DiskCache, refresh: bool) -> bool:
     """Crawl unless this website was already read for this profile. True if read from cache."""
-    key = f"v{RESULT_VERSION}|{profile.key}|{emp.website}" + ("|facts" if COLLECT_FACTS else "")
+    key = f"v{RESULT_VERSION}|{profile.key}|{emp.website}" + ("|facts" if COLLECT_FACTS else "") + \
+        ("|berufe" if profile.key == "gastro" else "")
     hit = None if refresh else cache.get("result", key, 30 * 24 * 3600)
     if hit is None:
         before = {k: getattr(emp, k) for k in CRAWL_FIELDS}

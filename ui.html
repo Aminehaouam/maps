@@ -625,14 +625,15 @@ function anrede(contact) {
 }
 function mailSubject(r) {
   // the opening's own title, and the number the company asks for, so HR finds the right opening
-  const base = P().rate_fit && P().kind === "job" && r.stellenbezeichnung ? `Bewerbung als ${r.stellenbezeichnung}` : P().mail_subject;
+  const base = P().rate_fit && P().kind === "job" && r.stellenbezeichnung ? `Bewerbung als ${r.stellenbezeichnung}`
+    : P().beruf_default ? `Bewerbung um einen Ausbildungsplatz als ${r.stellenbezeichnung || P().beruf_default}` : P().mail_subject;
   if (r.referenznummer) return `${base} – Kennziffer ${r.referenznummer}`;
   if (r.ba_referenznummer) return `${base} – Referenznummer ${r.ba_referenznummer}`;
   return base;
 }
 function mailText(r) {
   const bei = r.firma_im_satz && /^bei/.test(r.firma_im_satz) ? r.firma_im_satz : `bei ${r.name}`;
-  return P().mail_body.replace("{anrede}", r.anrede || anrede(r.contact)).replace("{bei_firma}", bei).replace("{firma}", r.name)
+  return P().mail_body.replace("{beruf}", r.stellenbezeichnung || P().beruf_default || "").replace("{anrede}", r.anrede || anrede(r.contact)).replace("{bei_firma}", bei).replace("{firma}", r.name)
     .replace(" {firmensatz_kurz}", r.firmensatz_kurz ? " " + r.firmensatz_kurz : "")
     .replace("{name}", settings.my_name || "[Dein Name]");
 }
@@ -758,6 +759,13 @@ function renderDetail() {
     </div>
 
     ${P().rate_fit && r.stellenbezeichnung ? letterSection(r) : ""}
+
+    ${P().beruf_default ? `<div class="section">
+      <h2>Ausbildung</h2>
+      <div>Im Anschreiben: <b>${esc(r.stellenbezeichnung || P().beruf_default)}</b> <button class="btn" data-copy="${esc(r.stellenbezeichnung || P().beruf_default)}" data-what="Ausbildung" style="padding:2px 8px;margin-left:4px">kopieren</button></div>
+      ${r.ausbildungen ? `<div class="source">Die Firma bildet aus (laut Anzeige/Website): ${esc(r.ausbildungen)}</div>`
+        : `<p class="empty-note">Kein bestimmter Beruf gefunden, deshalb die Standard-Ausbildung.</p>`}
+    </div>` : ""}
 
     ${r.satz_status ? `<div class="section">
       <h2>Warum diese Firma</h2>
